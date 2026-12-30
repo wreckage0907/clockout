@@ -220,6 +220,11 @@ Tick items as they land. Each day ends with `pnpm check` passing.
 - [x] Repo public
 - [ ] Final #NoHandsChallenge post
 
+## Fixes after 0.1.1 (2026-12-30)
+
+- [x] Session names from `custom-title` (`/rename`, T3 Code), so those sessions aren't described by their branch; shared branches never reach a description
+- [x] Messages T3 Code sends in your place (delegated tasks, their results, watched pull requests) don't count as your time
+
 ## After release
 
 The rest of ADR 0009 (see its Rollout). The MCP client and sign-in are already in from day 1.

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { blockSignature, summarizeDay } from "../../src/ai/summarize";
 import type { CompleteRequest, LlmBackend } from "../../src/ai/types";
 import { buildDay } from "../../src/core/blocks";
+import type { Block } from "../../src/core/types";
 import { FIXTURE_DATE, fixtureActivities, fixtureConfig } from "../helpers/fixture-day";
 
 function backend(reply: (ids: string[]) => { id: string; summary: string }[]) {
@@ -35,6 +36,38 @@ describe("summarizeDay", async () => {
       }),
     );
     expect(JSON.stringify(prompts)).not.toContain("refresh tokens expire early"); // a prompt's text
+  });
+
+  it("never offers a shared branch as evidence, and doesn't ask when there's nothing else", async () => {
+    const on = (branch: string, title?: string): Block => ({
+      id: `${branch}-${title ?? ""}`,
+      kind: "work",
+      start: new Date("2026-10-16T05:00:00Z"),
+      end: new Date("2026-10-16T06:00:00Z"),
+      project: "acme/api",
+      task: "Development",
+      summary: "Work on acme/api",
+      billable: true,
+      confirmed: true,
+      evidence: [
+        {
+          source: "claude-code",
+          kind: "prompt",
+          actor: "human",
+          start: new Date("2026-10-16T05:00:00Z"),
+          branch,
+          ...(title ? { title } : {}),
+        },
+      ],
+    });
+    const { b, prompts } = backend((ids) => ids.map((id) => ({ id, summary: "Did it" })));
+    const blocks = [on("develop", "Fix login"), on("develop"), on("HEAD"), on("fix/login")];
+    const result = await summarizeDay({ ...day, blocks }, b, {});
+    expect(prompts[0]).toEqual([
+      expect.objectContaining({ sessions: ["Fix login"], branches: [] }),
+      expect.objectContaining({ sessions: [], branches: ["fix/login"] }),
+    ]);
+    expect([...result.keys()]).toEqual(["develop-Fix login", "fix/login-"]);
   });
 
   it("keeps a description that looks like it holds a token off the timesheet", async () => {

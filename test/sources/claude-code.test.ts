@@ -152,4 +152,52 @@ describe("isHumanPrompt", () => {
     const { events } = await readSession(file);
     expect(events.map((e) => e.at.toISOString().slice(11, 16))).toEqual(["05:00", "05:40"]);
   });
+
+  it("doesn't count what T3 Code sent in your place, only what you typed there", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clockout-claude-"));
+    const file = join(dir, "s.jsonl");
+    const texts = [
+      '[T3 Code: the agent in T3 thread "a1" sent this message, not the user.]\n\nReview PR #7',
+      'Delegated task "Review PR #7" [completed] in child thread thread:b2 (…b2):\nNo findings.',
+      'Delegated task "Review PR #7" [failed] (…b2):\nTimed out.',
+      "Update on pull request #7 (https://github.com/acme/api/pull/7), which T3 Code is watching for you:\n- All checks passed",
+      'Background command "pnpm test" completed (exit code 0)',
+      "The thread you launched, [Fix login](t3-thread://v2/x/y), ended: completed.",
+      "Continue where you left off. Your last turn was cut short, so check first.",
+      "Delegated task handling is broken, fix it",
+      "Continue where you left off",
+    ];
+    await writeFile(
+      file,
+      texts
+        .map((text, i) =>
+          JSON.stringify({
+            type: "user",
+            timestamp: `2026-10-16T05:0${i}:00Z`,
+            sessionId: "s",
+            promptSource: "sdk",
+            message: { role: "user", content: i % 2 ? text : [{ type: "text", text }] },
+          }),
+        )
+        .join("\n"),
+    );
+    const { events } = await readSession(file);
+    expect(events.map((e) => e.at.toISOString().slice(11, 16))).toEqual(["05:07", "05:08"]);
+  });
+
+  it("takes the name you or your app gave a session over Claude Code's own", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clockout-claude-"));
+    const titleOf = async (...lines: object[]) => {
+      const file = join(dir, "s.jsonl");
+      await writeFile(file, lines.map((l) => JSON.stringify(l)).join("\n"));
+      return (await readSession(file)).title;
+    };
+    const ai = { type: "ai-title", aiTitle: "Fix login" };
+    const named = (customTitle: string) => ({ type: "custom-title", customTitle });
+    expect(await titleOf(named("fix the login page wh..."), named("Login rate limit"))).toBe(
+      "Login rate limit",
+    );
+    expect(await titleOf(named("Login rate limit"), ai)).toBe("Login rate limit");
+    expect(await titleOf(ai, named(""))).toBe("Fix login");
+  });
 });

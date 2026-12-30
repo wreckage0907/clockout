@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { DescriptionStyle } from "../config/schema";
 import { hasSecret, redactSecrets } from "../core/secrets";
-import { prNumber } from "../core/summarize";
+import { prNumber, workBranch } from "../core/summarize";
 import { cleanText } from "../core/text";
 import type { Block, Day } from "../core/types";
 import type { LlmBackend } from "./types";
@@ -41,6 +41,7 @@ function systemFor(style: DescriptionStyle, memories: readonly string[] = []): s
 Write one description per block id:
 - ${LENGTH[style.length].rule}; ${FORMAT[style.format]}.
 - Keep PR numbers as "(PR #n)" when a PR was opened or reviewed in the block.
+- Say what was worked on, never where: no branch names, no "on the develop branch". A branch's name is only a hint at what the work was.
 - Only use facts in the evidence. No guesses, no caveats, no mention of what you can't see.
 - Blocks of the same work (same session or PR) get the same description, word for word.
 - Plain text, no quotes, no trailing period.${own}`;
@@ -95,10 +96,16 @@ function evidenceOf(b: Block) {
         .filter((a) => a.kind === "review" || a.kind === "review_comment")
         .map((a) => `#${prNumber(a)} ${a.title ?? ""}`.trim()),
     ),
-    branches: uniq(b.evidence.map((a) => a.branch)),
+    branches: uniq(b.evidence.map((a) => workBranch(a.branch))),
     // Only when there are some, so blocks without them keep their cached summaries.
     ...(discussed.length ? { discussed } : {}),
   };
+}
+
+/** Whether the evidence names the work at all; without that an AI could only pad out the project's name. */
+function saysWhat(b: Block): boolean {
+  const { kind: _, project: __, ...named } = evidenceOf(b);
+  return Object.values(named).some((names) => names.length > 0);
 }
 
 /**
@@ -117,7 +124,7 @@ export async function summarizeDay(
   // timesheet row however the AI words it.
   const todo = new Map<string, Block[]>();
   for (const b of day.blocks) {
-    if (b.kind === "meeting" || b.evidence.length === 0) continue;
+    if (b.kind === "meeting" || !saysWhat(b)) continue;
     const signature = blockSignature(b, style, memories);
     const hit = cache[signature];
     if (hit) result.set(b.id, hit);

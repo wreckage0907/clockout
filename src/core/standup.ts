@@ -1,5 +1,6 @@
 import type { Config, StandupStyle } from "../config/schema";
 import { ignoredBy, MEETINGS_PROJECT, resolveProject } from "./projects";
+import { workBranch } from "./summarize";
 import { addDays, localTime } from "./time";
 import { blockHours, countedBlocks, rowKey } from "./timesheet";
 import type { Activity, Day } from "./types";
@@ -61,8 +62,6 @@ export interface StandupSections {
   today: string[];
 }
 
-const DEFAULT_BRANCHES = new Set(["main", "master", "develop", "development", "dev", "trunk"]);
-
 /** The working day before `date`: Friday for a Saturday, Sunday or Monday. */
 export function previousWorkingDay(date: string): string {
   const day = new Date(`${date}T12:00:00Z`).getUTCDay();
@@ -118,9 +117,10 @@ export function branchesWithoutPr(day: Day, open: OpenWork): { repo: string; bra
   for (const b of countedBlocks(day)) {
     if (b.kind !== "work") continue;
     for (const a of b.evidence) {
-      if (!a.repo || !a.branch || DEFAULT_BRANCHES.has(a.branch) || a.branch === "HEAD") continue;
-      const key = `${a.repo} ${a.branch}`;
-      if (!covered.has(key)) out.set(key, { repo: a.repo, branch: a.branch });
+      const branch = workBranch(a.branch);
+      if (!a.repo || !branch) continue;
+      const key = `${a.repo} ${branch}`;
+      if (!covered.has(key)) out.set(key, { repo: a.repo, branch });
     }
   }
   return [...out.values()];

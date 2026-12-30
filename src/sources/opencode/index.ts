@@ -2,7 +2,12 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { TEMP_PREFIX } from "../../ai/cli";
 import { tildify } from "../../config/paths";
-import { type AgentSession, type SessionEvent, sessionActivities } from "../agent-session";
+import {
+  type AgentSession,
+  type SessionEvent,
+  sentForYou,
+  sessionActivities,
+} from "../agent-session";
 import { repoForDir } from "../git-remote";
 import { openOrThrow, openReadOnly } from "../sqlite";
 import type { DateRange, Detected, Source, SourceContext } from "../types";
@@ -15,7 +20,8 @@ export interface OpencodeConfig {
 // opencode 2 keeps everything in one SQLite database. `session_v2` has a row per session
 // (directory, title, parent_id for subagents; times in epoch ms) and `session_message` its
 // messages in `seq` order, each a `type` (user, assistant, synthetic, idle, …) with JSON `data`.
-// Only times and types are read here, never what was said.
+// Only times and types are read here, and how a message starts, to tell one another agent sent
+// from yours; never the rest of what was said.
 const sessionRow = z.object({
   id: z.string(),
   directory: z.string(),
@@ -30,6 +36,7 @@ const messageRow = z.object({
   /** An assistant reply's `time.completed`. */
   completed: z.number().nullable(),
   has_text: z.number().nullable(),
+  opening: z.string().nullable(),
 });
 
 export const opencode: Source<OpencodeConfig> = {
@@ -106,7 +113,9 @@ export async function readOpencodeSessions(
     const messages = db.prepare(
       `SELECT json_valid(data) AS valid, type, time_created,
          CASE WHEN json_valid(data) THEN json_extract(data, '$.time.completed') END AS completed,
-         CASE WHEN json_valid(data) THEN length(trim(json_extract(data, '$.text'))) > 0 END AS has_text
+         CASE WHEN json_valid(data) THEN length(trim(json_extract(data, '$.text'))) > 0 END AS has_text,
+         CASE WHEN json_valid(data) AND type = 'user'
+           THEN substr(json_extract(data, '$.text'), 1, 500) END AS opening
        FROM session_message WHERE session_id = ? ORDER BY seq`,
     );
     const out: AgentSession[] = [];
@@ -141,7 +150,9 @@ function realTitle(title: string | null): string | undefined {
 /** A prompt you typed; an assistant reply spans from when it started to when it completed. */
 function messageEvents(m: z.infer<typeof messageRow>, cwd: string): SessionEvent[] {
   if (m.type === "user")
-    return m.has_text ? [{ at: new Date(m.time_created), kind: "prompt", cwd }] : [];
+    return m.has_text && !sentForYou(m.opening ?? "")
+      ? [{ at: new Date(m.time_created), kind: "prompt", cwd }]
+      : [];
   if (m.type !== "assistant") return [];
   const start: SessionEvent = { at: new Date(m.time_created), kind: "agent", cwd };
   return m.completed ? [start, { at: new Date(m.completed), kind: "agent", cwd }] : [start];

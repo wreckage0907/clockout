@@ -25,6 +25,38 @@ export interface AgentSession {
   skipped: number;
 }
 
+/**
+ * How messages start that T3 Code, an app that runs these agents, sends in your place: an agent
+ * handing work to another thread, that work coming back, news of a pull request or a background
+ * command, a turn picked up after a restart. The agents' logs show them as typed by you.
+ */
+const SENT_FOR_YOU = [
+  /^\[T3 Code: the agent in T3 thread "/,
+  /^Delegated task ".*" \[\w+\] /,
+  /^Update on pull request #\d+ \(\S+\), which T3 Code is watching for you:/,
+  /^Background command "[\s\S]*" (?:completed|failed|was stopped)\b/,
+  /^The thread you launched, \[.*\]\(t3-thread:/,
+  /^Continue where you left off\. Your last turn was cut short,/,
+];
+
+/** A prompt an app or another agent wrote, so not time you spent. */
+export function sentForYou(text: string): boolean {
+  return SENT_FOR_YOU.some((start) => start.test(text));
+}
+
+/** The text of a message's content: a string, or a list of parts. */
+export function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part: unknown) =>
+      typeof part === "object" && part !== null && "text" in part && typeof part.text === "string"
+        ? part.text
+        : "",
+    )
+    .join("");
+}
+
 /** Prompts become human activity; each run of agent events after a prompt becomes one agent turn. */
 export async function* sessionActivities(
   source: string,

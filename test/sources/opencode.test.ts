@@ -67,8 +67,14 @@ describe("opencode source", () => {
     expect(turns.map((a) => [hhmm(a), a.end?.toISOString().slice(11, 19)])).toEqual([
       ["08:00", "08:02:40"],
       ["08:12", "08:14:00"],
+      ["09:00", "09:05:00"], // a session another agent started
       ["18:20", "18:22:00"],
     ]);
+  });
+
+  it("counts a session T3 Code opened for another agent as agent work, not yours", async () => {
+    const review = (await collect("2026-10-16")).filter((a) => a.title === "Review PR #7");
+    expect(review.map((a) => a.kind)).toEqual(["agent_turn"]);
   });
 
   it("leaves out subagent sessions", async () => {
@@ -98,7 +104,7 @@ describe("opencode source", () => {
 
   it("is detected when its database has sessions", async () => {
     expect(await opencode.detect(ctx())).toEqual({
-      summary: expect.stringMatching(/^3 sessions in .*opencode\.db$/),
+      summary: expect.stringMatching(/^4 sessions in .*opencode\.db$/),
     });
     expect(await opencode.detect({ ...ctx(), env: { XDG_DATA_HOME: "/nowhere" } })).toBeNull();
   });

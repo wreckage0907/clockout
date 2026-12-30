@@ -1,3 +1,5 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { configSchema } from "../../src/config/schema";
@@ -68,6 +70,29 @@ describe("codex source", () => {
       branch: "feat/csv-header",
     });
     expect(session.repo).toBe("dev-example/clockout");
+  });
+
+  it("doesn't count a prompt T3 Code sent for another agent, in either log format", async () => {
+    const file = join(await mkdtemp(join(tmpdir(), "clockout-codex-")), "rollout-x.jsonl");
+    const sent =
+      '[T3 Code: the agent in T3 thread "a1" sent this message, not the user.]\n\nReview it';
+    const event = (minute: number, payload: object) =>
+      JSON.stringify({ timestamp: `2026-10-16T05:0${minute}:00Z`, type: "event_msg", payload });
+    const item = (text: string) => ({
+      type: "item_completed",
+      item: { type: "UserMessage", content: [{ type: "text", text }] },
+    });
+    await writeFile(
+      file,
+      [
+        event(0, { type: "user_message", message: sent }),
+        event(1, item(sent)),
+        event(2, { type: "user_message", message: "Now fix it" }),
+        event(3, item("And add a test")),
+      ].join("\n"),
+    );
+    const { events } = await readCodexSession(file);
+    expect(events.map((e) => e.at.toISOString().slice(11, 16))).toEqual(["05:02", "05:03"]);
   });
 
   it("puts the rest of a session that crosses midnight on the next day", async () => {

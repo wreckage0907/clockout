@@ -4,10 +4,12 @@ import { z } from "zod";
 import {
   type AgentSession,
   changedSince,
+  contentText,
   jsonLines,
   parseTime,
   requireFolder,
   type SessionEvent,
+  sentForYou,
   sessionActivities,
 } from "../agent-session";
 import { repoForDir } from "../git-remote";
@@ -35,6 +37,7 @@ const line = z.object({
   /** "typed"/"keyboard" for you, "system" for one Claude Code sent itself. */
   promptSource: z.string().optional(),
   aiTitle: z.string().optional(),
+  customTitle: z.string().optional(),
   message: z.object({ content: z.unknown() }).optional(),
 });
 type Line = z.infer<typeof line>;
@@ -85,7 +88,8 @@ async function* sessionFiles(
 
 export async function readSession(file: string): Promise<AgentSession> {
   const events: SessionEvent[] = [];
-  let title: string | undefined;
+  let aiTitle: string | undefined;
+  let customTitle: string | undefined;
   let sessionId = "";
   let skipped = 0;
   for await (const raw of jsonLines(file)) {
@@ -97,7 +101,11 @@ export async function readSession(file: string): Promise<AgentSession> {
     const parsed: Line = result.data;
     sessionId ||= parsed.sessionId ?? "";
     if (parsed.type === "ai-title" && parsed.aiTitle) {
-      title = parsed.aiTitle; // titles are refined during a session; the last one wins
+      aiTitle = parsed.aiTitle; // titles are refined during a session; the last one wins
+      continue;
+    }
+    if (parsed.type === "custom-title") {
+      customTitle = parsed.customTitle;
       continue;
     }
     if (parsed.isSidechain || parsed.isMeta || !parsed.timestamp) continue;
@@ -114,10 +122,10 @@ export async function readSession(file: string): Promise<AgentSession> {
           : null;
     if (kind) events.push({ at, kind, cwd: parsed.cwd, branch: parsed.gitBranch });
   }
-  return { sessionId, title, events, skipped };
+  // A name you gave it (/rename), or the app running Claude Code did, over Claude Code's own.
+  return { sessionId, title: customTitle || aiTitle, events, skipped };
 }
 
-/** A typed prompt, as opposed to a tool result or local command output that Claude Code logs as `user`. */
 /**
  * A user message you sent, not one Claude Code wrote in your place: a compaction summary, a
  * background task finishing, a message from another session. Older logs don't say, so they count.
@@ -125,9 +133,10 @@ export async function readSession(file: string): Promise<AgentSession> {
 function fromYou(l: Line): boolean {
   if (l.isCompactSummary) return false;
   if (l.origin?.kind && l.origin.kind !== "human") return false;
-  return l.promptSource !== "system";
+  return l.promptSource !== "system" && !sentForYou(contentText(l.message?.content));
 }
 
+/** A typed prompt, as opposed to a tool result or local command output that Claude Code logs as `user`. */
 export function isHumanPrompt(content: unknown): boolean {
   if (typeof content === "string") return !content.startsWith("<local-command-");
   if (!Array.isArray(content)) return false;
