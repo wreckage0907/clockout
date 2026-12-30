@@ -121,27 +121,30 @@ export async function summarizeDay(
   memories: readonly string[] = [],
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
-  // The draft's blocks of one timesheet row are one piece of work: they're one question, about
-  // all their evidence, so they stay one row however the AI words it.
+  // The blocks of one piece of work are one question, about all their evidence, so they stay one
+  // row however the AI words it. So are two pieces of work whose evidence reads the same.
   const works = new Map<string, Block[]>();
   for (const b of day.blocks) {
-    if (b.kind !== "meeting") works.set(rowKey(b), [...(works.get(rowKey(b)) ?? []), b]);
+    const work = b.work ?? rowKey(b);
+    if (b.kind !== "meeting") works.set(work, [...(works.get(work) ?? []), b]);
   }
-  const asked: { signature: string; b: Block; blocks: Block[] }[] = [];
+  const asked = new Map<string, { b: Block; blocks: Block[] }>();
   for (const blocks of works.values()) {
     const b = { ...(blocks[0] as Block), evidence: blocks.flatMap((x) => x.evidence) };
     if (!saysWhat(b)) continue;
     const signature = blockSignature(b, style, memories);
     const hit = cache[signature];
+    const same = asked.get(signature);
     if (hit) for (const x of blocks) result.set(x.id, hit);
-    else asked.push({ signature, b, blocks });
+    else if (same) same.blocks.push(...blocks);
+    else asked.set(signature, { b, blocks });
   }
-  if (asked.length === 0) return result;
+  if (asked.size === 0) return result;
 
   // A session title can hold a pasted key: it isn't sent.
   const prompt = redactSecrets(
     JSON.stringify(
-      asked.map(({ b }) => ({ id: b.id, ...evidenceOf(b) })),
+      [...asked.values()].map(({ b }) => ({ id: b.id, ...evidenceOf(b) })),
       null,
       2,
     ),
@@ -151,13 +154,13 @@ export async function summarizeDay(
     prompt,
     schema: outputFor(style),
   });
-  const wanted = new Map(asked.map((a) => [a.b.id, a]));
+  const wanted = new Map([...asked].map(([signature, a]) => [a.b.id, { signature, ...a }]));
   for (const { id, summary } of summaries) {
     const work = wanted.get(id);
     if (!work) continue;
     const clean = cleanText(summary).replace(/\.$/, "");
     // Never onto the timesheet: the title it came from stays instead.
-    if (hasSecret(clean)) continue;
+    if (!clean || hasSecret(clean)) continue;
     for (const b of work.blocks) result.set(b.id, clean);
     cache[work.signature] = clean;
   }

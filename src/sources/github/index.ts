@@ -219,13 +219,15 @@ export function createGitHubSource(client?: GraphQLClient): Source<GitHubConfig>
           ],
           ...(pr.headRefName ? { branch: pr.headRefName } : {}),
         };
+        // GitHub also calls answering a reviewer on your own pull request a review.
+        const mine = pr.author?.login === login;
         for (const comment of review.comments.nodes) {
           const start = new Date(comment.createdAt);
-          if (inRange(start)) yield { ...common, kind: "review_comment", start };
+          if (inRange(start)) yield { ...common, kind: mine ? "comment" : "review_comment", start };
         }
         if (review.submittedAt) {
           const start = new Date(review.submittedAt);
-          if (inRange(start)) yield { ...common, kind: "review", start };
+          if (inRange(start)) yield { ...common, kind: mine ? "comment" : "review", start };
         }
       }
 

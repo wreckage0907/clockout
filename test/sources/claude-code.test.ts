@@ -158,7 +158,13 @@ describe("isHumanPrompt", () => {
     );
     const { events, skipped } = await readSession(file);
     expect(skipped).toBe(1); // the time it couldn't read
-    expect(events.map((e) => e.at.toISOString().slice(11, 16))).toEqual(["05:00", "05:40"]);
+    expect(events.map((e) => `${e.at.toISOString().slice(11, 16)} ${e.kind}`)).toEqual([
+      "05:00 prompt",
+      "05:10 sent",
+      "05:20 sent",
+      "05:40 prompt",
+      "05:58 sent",
+    ]);
   });
 
   it("doesn't count what T3 Code sent in your place, only what you typed there", async () => {
@@ -169,7 +175,6 @@ describe("isHumanPrompt", () => {
       'Delegated task "Review PR #7" [completed] in child thread thread:b2 (…b2):\nNo findings.',
       'Delegated task "Review PR #7" [failed] (…b2):\nTimed out.',
       "Update on pull request #7 (https://github.com/acme/api/pull/7), which T3 Code is watching for you:\n- All checks passed",
-      'Background command "pnpm test" completed (exit code 0)',
       "The thread you launched, [Fix login](t3-thread://v2/x/y), ended: completed.",
       "Continue where you left off. Your last turn was cut short, so check first.",
       "Delegated task handling is broken, fix it",
@@ -190,7 +195,44 @@ describe("isHumanPrompt", () => {
         .join("\n"),
     );
     const { events } = await readSession(file);
-    expect(events.map((e) => e.at.toISOString().slice(11, 16))).toEqual(["05:07", "05:08"]);
+    expect(events.map((e) => `${e.at.toISOString().slice(11, 16)} ${e.kind}`)).toEqual([
+      ...["05:00", "05:01", "05:02", "05:03", "05:04", "05:05"].map((t) => `${t} sent`),
+      "05:06 prompt",
+      "05:07 prompt",
+    ]);
+  });
+
+  it("believes the log about who wrote a message, whatever it says", async () => {
+    const file = join(await mkdtemp(join(tmpdir(), "clockout-claude-")), "s.jsonl");
+    const quoted = "Continue where you left off. Your last turn was cut short, so check first.";
+    const line = (minute: number, extra: object) =>
+      JSON.stringify({
+        type: "user",
+        timestamp: `2026-10-16T05:0${minute}:00Z`,
+        sessionId: "s",
+        message: { role: "user", content: quoted },
+        ...extra,
+      });
+    await writeFile(
+      file,
+      [
+        line(0, { origin: { kind: "human" }, promptSource: "typed" }),
+        line(1, { origin: { kind: "task-notification" }, promptSource: "system" }),
+        line(2, { origin: { kind: "human" }, promptSource: "system" }),
+        line(3, { isCompactSummary: true }), // the same turn goes on
+        line(4, { promptSource: "sdk" }), // doesn't say, so its words do
+        line(5, { promptSource: "sdk", message: { content: "Fix it" } }),
+        line(6, { type: "progress" }), // neither side's message
+      ].join("\n"),
+    );
+    const { events } = await readSession(file);
+    expect(events.map((e) => `${e.at.toISOString().slice(15, 16)} ${e.kind}`)).toEqual([
+      "0 prompt",
+      "1 sent",
+      "2 sent",
+      "4 sent",
+      "5 prompt",
+    ]);
   });
 
   it("reports each pull request the session linked, once a day, from when it first came up", async () => {

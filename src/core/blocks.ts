@@ -114,7 +114,10 @@ export function buildDay(date: string, activities: readonly Activity[], config: 
     acts.filter((a) => a.actor === "agent"),
   );
   const spans = buildSpans(human, turns, idle, works);
-  let pieces = foldSlivers(resolveOverlaps(spans));
+  // A reply can run past midnight, and the reading before a review start before it.
+  let pieces = foldSlivers(resolveOverlaps(spans))
+    .map((p) => ({ ...p, start: Math.max(p.start, from), end: Math.min(p.end, to) }))
+    .filter((p) => p.end > p.start);
 
   // Accepted meetings win over work; note when you were busy during one.
   for (const m of attended) {
@@ -183,9 +186,10 @@ export function buildDay(date: string, activities: readonly Activity[], config: 
     for (const [p, found] of evidence) {
       blocks.push({
         id: "",
+        work: p.span.work,
         kind,
-        start: new Date(Math.max(p.start, from)),
-        end: new Date(Math.min(p.end, to)),
+        start: new Date(p.start),
+        end: new Date(p.end),
         project,
         task,
         summary,

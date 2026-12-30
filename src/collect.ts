@@ -65,26 +65,35 @@ export async function collect(
       log?.(`source ${config.sources[i]?.type ?? "?"}`, r.reason);
     }
   });
-  let threads: ReadonlyMap<string, SessionThread> = new Map();
-  if (found.some((a) => a.sessionId)) {
-    try {
-      threads = await t3Threads(full);
-    } catch (err) {
-      // Every subthread is then an entry of its own, so say so; the day itself is complete.
-      warnings.push(
-        "T3 Code: couldn't read which threads belong together (busy, or a newer format), so subthreads show on their own.",
-      );
-      log?.("T3 Code threads", err);
-    }
+  return { activities: found.map(cleaned), warnings, ok };
+}
+
+/** The activities, each agent session's with the thread it's part of. */
+async function inThreads(
+  activities: Activity[],
+  ctx: Partial<Omit<SourceContext, "config">>,
+  warnings: string[],
+  log?: LogError,
+): Promise<Activity[]> {
+  if (!activities.some((a) => a.sessionId)) return activities;
+  try {
+    const threads = await t3Threads({ homeDir: homedir(), env: process.env, ...ctx });
+    return activities.map((a) => inThread(a, threads));
+  } catch (err) {
+    // Every subthread is then an entry of its own, so say so; the day itself is complete.
+    warnings.push(
+      "T3 Code: couldn't read which threads belong together (busy, or a newer format), so subthreads show on their own.",
+    );
+    log?.("T3 Code threads", err);
+    return activities;
   }
-  return { activities: found.map((a) => cleaned(inThread(a, threads))), warnings, ok };
 }
 
 /** An agent's session with the thread it's part of, and the thread's title if it has none. */
 function inThread(a: Activity, threads: ReadonlyMap<string, SessionThread>): Activity {
   const t = a.sessionId ? threads.get(a.sessionId) : undefined;
   if (!t) return a;
-  const title = a.title ?? t.title;
+  const title = a.title ?? (t.title && cleanText(t.title));
   return {
     ...a,
     thread: t.id,
@@ -158,10 +167,15 @@ export async function openDay(
       configured.has(a.source) &&
       (!fresh.ok.has(a.source) || (!freshSources.has(a.source) && DELETES_OLD_LOGS.has(a.source))),
   );
-  const activities = [...fresh.activities, ...carried];
+  const warnings = [...fresh.warnings];
+  const activities = await inThreads(
+    [...fresh.activities, ...carried],
+    opts.ctx ?? {},
+    warnings,
+    opts.log,
+  );
   const draft = buildDay(date, activities, config);
   const summaryCache = { ...existing?.summaryCache };
-  const warnings = [...fresh.warnings];
   if (opts.ai) {
     try {
       const summaries = await summarizeDay(
@@ -183,7 +197,7 @@ export async function openDay(
   if (corrected) {
     const replayed = replayEdits(corrected, draft, config);
     if (!replayed) {
-      warnings.push("There's newer activity that can't be merged under your corrections.");
+      warnings.push("This day's activity changed, and can't be merged under your corrections.");
       return { stored: corrected, warnings, kept: true, stale: true };
     }
     if (sameBlocks(replayed.day, corrected.day)) return { stored: corrected, warnings, kept: true };
@@ -212,7 +226,8 @@ export async function openDay(
 /**
  * Re-applies saved corrections to a freshly built draft, so new activity shows up under them.
  * Only when every block of the original draft is still there with the same id, start and
- * project (new blocks may only be added); otherwise ids could point at the wrong blocks.
+ * project, and has everything you did in it (more may only be added); otherwise a correction
+ * could land on other work.
  */
 function replayEdits(
   saved: StoredDay,
@@ -223,7 +238,9 @@ function replayEdits(
   if (!original) return null;
   const same = original.blocks.every((o) => {
     const b = draft.blocks.find((x) => x.id === o.id);
-    return b && b.start.getTime() === o.start.getTime() && b.project === o.project;
+    if (b?.start.getTime() !== o.start.getTime() || b.project !== o.project) return false;
+    const now = new Set(b.evidence.map(actionKey));
+    return o.evidence.every((a) => a.actor === "agent" || now.has(actionKey(a)));
   });
   if (!same) return null;
   let day = draft;
@@ -235,6 +252,11 @@ function replayEdits(
     day = r.day;
   }
   return { day, history };
+}
+
+/** Names one thing you did: when, and in which session, pull request, issue or meeting. */
+function actionKey(a: Activity): string {
+  return `${a.start.getTime()} ${a.refs?.[0]}`;
 }
 
 function sameBlocks(a: Day, b: Day): boolean {

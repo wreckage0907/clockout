@@ -18,6 +18,11 @@ function prOf(a: Activity): string | undefined {
   return a.refs?.find((r) => r.startsWith("pr:"));
 }
 
+/** A repo's own name: "acme/api" and your fork "you/api" hold the same work. */
+function repoName(repo: string | undefined): string | undefined {
+  return repo?.split("/").pop()?.toLowerCase();
+}
+
 /** The PR a branch was fetched into by number: "pr-2305", "pr/2305", "pull/2305/head". */
 function prOfBranch(branch: string): string | undefined {
   return /(?:^|\/)(?:pr|pull)[-_/]?(\d+)(?:\/head)?$/i.exec(branch)?.[1];
@@ -41,11 +46,13 @@ export function piecesOfWork(
   const owners = prOwners(human, agents);
   const reviews = conversationsReviewing(human, agents, owners);
   const ofConversation = (c: string) => reviews.get(c) ?? c;
+  const opened = new Set(human.filter((a) => a.kind === "pr").map(prOf));
 
   const out = new Map<Activity, string>();
   for (const a of human) {
     const pr = prOf(a);
-    const conversation = conversationOf(a) ?? (pr && !isReview(a) ? owners.get(pr) : undefined);
+    const yours = pr && (!isReview(a) || opened.has(pr));
+    const conversation = conversationOf(a) ?? (yours ? owners.get(pr) : undefined);
     out.set(a, conversation ? ofConversation(conversation) : (pr ?? a.refs?.[0] ?? ""));
   }
   return out;
@@ -67,7 +74,7 @@ function prOwners(human: readonly Activity[], agents: readonly Activity[]): Map<
   for (const a of byTime) {
     const branch = workBranch(a.branch);
     if (!branch) continue;
-    const key = `${a.project} ${branch}`;
+    const key = `${a.project} ${repoName(a.repo)} ${branch}`;
     const [pr, conversation] = [prOf(a), conversationOf(a)];
     if (conversation) lastOn.set(key, conversation);
     else if (pr && !isReview(a) && !owners.has(pr)) {
@@ -91,8 +98,8 @@ function conversationsReviewing(
   const reviewed = human.filter(isReview).flatMap((a) => {
     const ref = prOf(a);
     if (!ref) return [];
-    const n = ref.split("#").pop() as string;
-    return [{ project: a.project, ref, branch: workBranch(a.branch), n }];
+    const [repo, n] = ref.slice("pr:".length).split("#") as [string, string];
+    return [{ project: a.project, repo: repoName(repo), ref, branch: workBranch(a.branch), n }];
   });
   const opened = new Set(
     human.flatMap((a) => (a.kind === "pr" ? [owners.get(prOf(a) ?? "")] : [])),
@@ -104,6 +111,7 @@ function conversationsReviewing(
     const pr = reviewed.find(
       (r) =>
         r.project === a.project &&
+        (!a.repo || r.repo === repoName(a.repo)) &&
         ((a.branch && (r.branch === a.branch || r.n === prOfBranch(a.branch))) ||
           (a.title && prsInTitle(a.title).includes(r.n))),
     );

@@ -75,6 +75,12 @@ describe("opencode source", () => {
   it("counts a session T3 Code opened for another agent as agent work, not yours", async () => {
     const review = (await collect("2026-10-16")).filter((a) => a.title === "Review PR #7");
     expect(review.map((a) => a.kind)).toEqual(["agent_turn"]);
+    const sessions = await readOpencodeSessions(
+      join(dataHome, "opencode", "opencode.db"),
+      dayRange("2026-10-16", "UTC"),
+    );
+    const events = sessions.find((s) => s.title === "Review PR #7")?.events;
+    expect(events?.map((e) => e.kind)).toEqual(["sent", "agent", "agent"]);
   });
 
   it("leaves out subagent sessions", async () => {

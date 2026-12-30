@@ -79,6 +79,41 @@ describe("summarizeDay", async () => {
     expect(prompts).toHaveLength(1);
   });
 
+  it("asks about two pieces of work with the same name apart, and once when nothing tells them apart", async () => {
+    const start = (hour: number) => new Date(Date.UTC(2026, 9, 16, hour));
+    const session = (hour: number, sessionId: string, branch: string): Activity => ({
+      source: "claude-code",
+      kind: "prompt",
+      actor: "human",
+      start: start(hour),
+      repo: "acme/api",
+      title: "Fix tests",
+      sessionId,
+      branch,
+    });
+    const acts = [
+      session(5, "a", "fix/login-tests"),
+      session(7, "b", "fix/csv-tests"),
+      session(9, "a", "fix/login-tests"),
+      session(11, "c", "fix/csv-tests"),
+    ];
+    const { b, prompts } = backend((ids) => ids.map((id) => ({ id, summary: `Did ${id}` })));
+    const result = await summarizeDay(buildDay("2026-10-16", acts, fixtureConfig()), b, {});
+    expect(prompts[0]).toEqual([
+      expect.objectContaining({ id: "b1", branches: ["fix/login-tests"] }),
+      expect.objectContaining({ id: "b2", branches: ["fix/csv-tests"] }),
+    ]);
+    const all = { b1: "Did b1", b2: "Did b2", b3: "Did b1", b4: "Did b2" };
+    expect(Object.fromEntries(result)).toEqual(all);
+  });
+
+  it("keeps the title when the answer is only punctuation", async () => {
+    const { b } = backend((ids) => ids.map((id) => ({ id, summary: "." })));
+    const cache: Record<string, string> = {};
+    expect((await summarizeDay(day, b, cache)).size).toBe(0);
+    expect(cache).toEqual({});
+  });
+
   it("says what you did on GitHub, and ignores an answer about something it wasn't asked", async () => {
     const start = new Date("2026-10-16T05:00:00Z");
     const on = (kind: Activity["kind"], ref: string, title?: string): Activity => ({

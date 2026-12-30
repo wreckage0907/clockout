@@ -20,15 +20,57 @@ describe("contentText", () => {
 it("sentForYou leaves a message of yours that quotes one alone", () => {
   for (const sent of [
     '[T3 Code: the agent in T3 thread "a1" sent this message, not the user.]',
-    'Delegated task "Review" [completed] in child thread',
+    '[T3 Code: the agent in T3 thread "a1" on linked environment "e1" sent this message, not the user.]',
+    "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]",
+    '[T3 Code: scheduled task "s1" sent this prompt, not the user typing in this chat.]',
+    'Delegated task "Review" [completed] in child thread b2 (…b2):',
+    "Delegated task [failed] (…b2):",
+    "Delegated task b2 is blocked on a question. Use t3_pending_request with {}",
+    "Delegated task b2 reached a terminal state. Use task_status with taskId b2",
+    'Delegated task finished. Read the result with task_status {"taskId":"b2"}',
+    'Delegated tasks finished. Call task_status once per taskId in ["b2","b3"]',
     "Update on pull request #42 (acme/api#42), which T3 Code is watching for you:",
-    'Background command "pnpm test" was stopped',
-    "The thread you launched, [Fix login](t3-thread://v2/x/y), ended.",
+    "The thread you launched, [Fix login](t3-thread://v2/x/y), ended: completed.",
+    "The thread you launched, thread:b2, ended: failed.",
     "Continue where you left off. Your last turn was cut short, so check first.",
   ]) {
-    expect(sentForYou(sent)).toBe(true);
+    expect([sent, sentForYou(sent)]).toEqual([sent, true]);
     expect(sentForYou(`Why does it say: ${sent}`)).toBe(false);
   }
+});
+
+it("sentForYou leaves your own words about those things alone", () => {
+  for (const typed of [
+    'Background command "pnpm test" failed again. Can you debug it?',
+    "Delegated task handling is broken, fix it",
+    "Delegated tasks finished, now merge",
+    "[T3 Code: the threads view] looks wrong",
+    "The thread you launched, is it done?",
+    "Continue where you left off",
+  ])
+    expect([typed, sentForYou(typed)]).toEqual([typed, false]);
+});
+
+it("a message sent in your place starts a turn of its own, and isn't a prompt", async () => {
+  const at = (hhmm: string) => new Date(`2026-10-20T${hhmm}:00Z`);
+  const session: AgentSession = {
+    sessionId: "s",
+    skipped: 0,
+    events: [
+      { at: at("10:00"), kind: "prompt" },
+      { at: at("10:01"), kind: "agent" },
+      { at: at("10:02"), kind: "agent" },
+      { at: at("11:00"), kind: "sent" },
+      { at: at("11:01"), kind: "agent" },
+      { at: at("11:05"), kind: "agent" },
+    ],
+  };
+  const range = { from: at("00:00"), to: at("23:59") };
+  const found: string[] = [];
+  const time = (d?: Date) => d?.toISOString().slice(11, 16) ?? "";
+  for await (const a of sessionActivities("test", session, range, async () => undefined))
+    found.push(`${a.kind} ${time(a.start)}-${time(a.end)}`);
+  expect(found).toEqual(["prompt 10:00-", "agent_turn 10:01-10:02", "agent_turn 11:01-11:05"]);
 });
 
 it("a day has what happened from its first moment up to the next day's", async () => {

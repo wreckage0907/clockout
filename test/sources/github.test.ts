@@ -87,6 +87,17 @@ describe("github source", async () => {
     ).toMatchObject({ branch: "feat/login-rate-limit" });
   });
 
+  it("doesn't call answering reviewers on your own PR reviewing it", async () => {
+    const own = structuredClone(response);
+    const reviews = own.data.viewer.contributionsCollection.pullRequestReviewContributions.nodes;
+    reviews[0].pullRequest.author = { login: "dev-example" };
+    own.data.viewer.issueComments.nodes = [];
+    const of = (out: Activity[]) => out.filter((a) => a.refs?.[0] === "pr:acme/api#212");
+    expect(of((await collect(own)).out).map((a) => a.kind)).toEqual(Array(4).fill("comment"));
+    reviews[0].pullRequest.author = null; // an account that's gone
+    expect(of((await collect(own)).out).at(-1)?.kind).toBe("review");
+  });
+
   it("keeps a comment on your own PR with the work on its branch, and emits issues you opened", async () => {
     const own = structuredClone(response);
     own.data.viewer.issueComments.nodes = [

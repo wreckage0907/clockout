@@ -65,6 +65,8 @@ export interface Activity {
 export interface Block {
   /** Stable within a day ("b1", "b2", …) so edit operations can target it. */
   id: string;
+  /** The piece of work it was drafted from (ADR 0014); its other blocks have the same. */
+  work?: string;
   start: Date;
   end: Date;
   project: string;

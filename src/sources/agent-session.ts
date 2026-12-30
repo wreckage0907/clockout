@@ -5,12 +5,13 @@ import { tildify } from "../config/paths";
 import type { Activity } from "../core/types";
 import type { DateRange } from "./types";
 
-// What coding-agent sources share: a session is a list of timed events, either the user typing
-// or the agent working, and becomes prompt and agent-turn activities the same way for every agent.
+// What coding-agent sources share: a session is a list of timed events, the user typing, a message
+// sent in their place or the agent working, and becomes prompt and agent-turn activities the same way for every agent.
 
 export interface SessionEvent {
   at: Date;
-  kind: "prompt" | "agent";
+  /** "sent": a message an app or another agent wrote in your place. Not your time. */
+  kind: "prompt" | "sent" | "agent";
   cwd?: string | undefined;
   branch?: string | undefined;
 }
@@ -28,16 +29,17 @@ export interface AgentSession {
 }
 
 /**
- * How messages start that T3 Code, an app that runs these agents, sends in your place: an agent
- * handing work to another thread, that work coming back, news of a pull request or a background
- * command, a turn picked up after a restart. The agents' logs show them as typed by you.
+ * How messages start that T3 Code, an app that runs these agents, sends in your place: from an
+ * agent in another thread or a scheduled task, work it handed out coming back, news of a pull
+ * request, a turn picked up after a restart. The agents' logs can show them as typed by you.
  */
 const SENT_FOR_YOU = [
-  /^\[T3 Code: the agent in T3 thread "/,
-  /^Delegated task ".*" \[\w+\] /,
+  /^\[T3 Code: .*, not (?:from )?the user\b/,
+  /^Delegated task (?:".*" )?\[\w+\] /,
+  /^Delegated task \S+ (?:is blocked on a question\. Use t3_|reached a terminal state)/,
+  /^Delegated tasks? finished\. (?:Read the result with|Call) task_status /,
   /^Update on pull request #\d+ \(\S+\), which T3 Code is watching for you:/,
-  /^Background command "[\s\S]*" (?:completed|failed|was stopped)\b/,
-  /^The thread you launched, \[.*\]\(t3-thread:/,
+  /^The thread you launched, .+, ended: /,
   /^Continue where you left off\. Your last turn was cut short,/,
 ];
 
@@ -59,7 +61,7 @@ export function contentText(content: unknown): string {
     .join("");
 }
 
-/** Prompts become human activity; each run of agent events after a prompt becomes one agent turn. */
+/** Prompts become human activity; each run of agent events after a message becomes one agent turn. */
 export async function* sessionActivities(
   source: string,
   session: AgentSession,
@@ -100,7 +102,7 @@ export async function* sessionActivities(
     const done = await flush();
     if (done) yield done;
     turn = null;
-    if (inRange(e.at))
+    if (e.kind === "prompt" && inRange(e.at))
       yield await withRepo({ ...base(e), kind: "prompt", actor: "human", start: e.at });
   }
   const done = await flush();

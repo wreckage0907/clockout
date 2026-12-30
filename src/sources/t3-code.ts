@@ -16,7 +16,8 @@ export interface SessionThread {
 }
 
 const row = z.object({
-  session: z.string(),
+  /** Null for a thread that has no session (yet); it can still be the link between two others. */
+  session: z.string().nullable(),
   thread: z.string(),
   title: z.string().nullable(),
   parent: z.string().nullable(),
@@ -43,14 +44,16 @@ export async function t3Threads(ctx: {
            CASE WHEN t.deleted_at IS NULL THEN t.title END AS title,
            CASE WHEN json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
              THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END AS parent
-         FROM orchestration_v2_projection_provider_threads s
-         JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
-         WHERE json_valid(s.payload_json) AND json_valid(t.payload_json)`,
+         FROM orchestration_v2_projection_threads t
+         LEFT JOIN orchestration_v2_projection_provider_threads s
+           ON s.thread_id = t.thread_id AND json_valid(s.payload_json)
+         WHERE json_valid(t.payload_json)`,
       )
       .all()
       .flatMap((raw) => row.safeParse(raw).data ?? []);
     const parents = new Map(rows.map((r) => [r.thread, r.parent]));
     for (const r of rows) {
+      if (r.session === null) continue;
       out.set(r.session, {
         id: topOf(r.thread, parents),
         ...(r.title ? { title: r.title } : {}),

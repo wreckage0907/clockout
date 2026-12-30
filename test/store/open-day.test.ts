@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openDay } from "../../src/collect";
-import type { Activity } from "../../src/core/types";
+import type { Activity, Block } from "../../src/core/types";
 import type { Source } from "../../src/sources/types";
 import { DayStore } from "../../src/store/json-store";
 import { FIXTURE_DATE, fixtureConfig } from "../helpers/fixture-day";
@@ -88,6 +88,44 @@ describe("openDay", () => {
       found[2],
       found[3],
     ]);
+  });
+
+  it("groups evidence it kept from before by thread too", async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), "clockout-t3-"));
+    const prompt = (sessionId: string, hour: string): Activity => ({
+      source: "claude-code",
+      kind: "prompt",
+      actor: "human",
+      start: new Date(`2026-10-16T${hour}:00:00Z`),
+      repo: "acme/api",
+      sessionId,
+      ...(sessionId === "a" ? { title: "Ship 2.4" } : {}),
+    });
+    let logs = [prompt("a", "05"), prompt("b", "07")];
+    const sources = () => ({
+      id: "claude-code",
+      name: "fake",
+      detect: async () => null,
+      async *collect() {
+        yield* logs;
+      },
+    });
+    const s = await store();
+    const open = () => openDay(FIXTURE_DATE, config, s, { ctx: { homeDir, env: {} }, sources });
+    const named = async () => (await open()).stored.day.blocks.map((b) => b.summary);
+    expect(await named()).toEqual(["Ship 2.4", "Work on acme/api"]);
+    // Claude Code cleans its logs up; only now can T3 Code's database be read.
+    logs = [];
+    await plantT3(join(homeDir, ".t3"), [
+      { id: "T", title: "Ship 2.4", sessions: ["a"] },
+      { id: "S", title: "Check the \u001b[31mchangelog", sessions: ["b"], parent: "T" },
+    ]);
+    expect(await named()).toEqual(["Ship 2.4", "Ship 2.4"]);
+    expect((await open()).stored.activities[1]).toMatchObject({
+      thread: "T",
+      subthread: true,
+      title: "Check the changelog",
+    });
   });
 
   it("warns, and logs why, when T3 Code's threads can't be read", async () => {
@@ -191,7 +229,7 @@ describe("corrections and new activity", () => {
     title,
   });
   const fakeConfig = fixtureConfig({ sources: [{ type: "claude-code" }] });
-  let feed = [prompt("10:00", "Morning")];
+  let feed: Activity[] = [prompt("10:00", "Morning")];
   const sources = () => ({
     id: "claude-code",
     name: "fake",
@@ -213,11 +251,75 @@ describe("corrections and new activity", () => {
       s,
     );
 
-    feed = [prompt("10:00", "Morning"), prompt("16:00", "Afternoon")];
-    const later = await openDay(FIXTURE_DATE, fakeConfig, s, { sources });
-    expect(later.kept).toBe(true);
-    expect(later.stored.day.blocks.map((b) => b.summary)).toEqual(["Fix login", "Afternoon"]);
-    expect(later.stored.edits).toHaveLength(1);
+    for (const [hhmm, title] of [
+      ["16:00", "Afternoon"],
+      ["18:00", "Evening"],
+    ] as const) {
+      feed = [...feed, prompt(hhmm, title)];
+      const later = await openDay(FIXTURE_DATE, fakeConfig, s, { sources });
+      expect(later.kept).toBe(true);
+      expect(later.stale).toBeFalsy();
+      expect(later.stored.day.blocks.map((b) => b.summary)).toEqual([
+        "Fix login",
+        ...feed.slice(1).map((a) => a.title),
+      ]);
+      expect(later.stored.edits).toHaveLength(1);
+    }
+  });
+
+  it("never moves a correction to other work, when a block now stands for something else", async () => {
+    const s = await store();
+    // Saved when a day was still grouped by branch: one block for both sessions, named after B.
+    const typed = (hhmm: string, title: string) => ({ ...prompt(hhmm, title), branch: "develop" });
+    feed = [typed("10:00", "A"), typed("10:10", "B"), typed("10:20", "B")];
+    const { stored } = await openDay(FIXTURE_DATE, fakeConfig, s, { sources });
+    const [first, second] = stored.day.blocks as [Block, Block];
+    const old = {
+      ...first,
+      end: second.end,
+      summary: "B",
+      evidence: [...first.evidence, ...second.evidence],
+    };
+    const { commitEdits } = await import("../../src/corrections");
+    await commitEdits(
+      { ...stored, day: { ...stored.day, blocks: [old] } },
+      [{ op: "update", id: "b1", minutes: 60 }],
+      fakeConfig,
+      s,
+    );
+    const again = await openDay(FIXTURE_DATE, fakeConfig, s, { sources });
+    expect(again.stored.day.blocks.map((b) => [b.summary, b.minutes])).toEqual([["B", 60]]);
+    expect(again.stale).toBe(true);
+    expect(again.warnings.join(" ")).toMatch(/can't be merged under your corrections/);
+  });
+
+  it("replays them only while each block starts when it did, in its project, with what you did", async () => {
+    const turn = {
+      ...prompt("10:01", "Morning"),
+      kind: "agent_turn" as const,
+      actor: "agent" as const,
+      end: new Date(`${FIXTURE_DATE}T10:03:00+05:30`),
+    };
+    const [morning, noon] = [prompt("10:00", "Morning"), prompt("12:00", "Noon")];
+    const renamed = fixtureConfig({
+      sources: [{ type: "claude-code" }],
+      projects: [{ name: "Shop", match: { title: "Noon" } }],
+    });
+    const { commitEdits } = await import("../../src/corrections");
+    const reopened = async (then: Activity[], with_ = fakeConfig) => {
+      const s = await store();
+      feed = [morning, turn, noon];
+      const { stored } = await openDay(FIXTURE_DATE, fakeConfig, s, { sources });
+      await commitEdits(stored, [{ op: "update", id: "b1", minutes: 60 }], fakeConfig, s);
+      feed = then;
+      const again = await openDay(FIXTURE_DATE, with_, s, { sources });
+      expect(again.stored.day.blocks.map((b) => b.minutes)).toEqual([60, undefined]);
+      return again.stale ?? false;
+    };
+    expect(await reopened([morning, turn, noon])).toBe(false);
+    expect(await reopened([morning, noon])).toBe(false); // the agent's part may change
+    expect(await reopened([morning, turn, prompt("11:55", "Noon"), noon])).toBe(true);
+    expect(await reopened([morning, turn, noon], renamed)).toBe(true);
   });
 
   it("keeps your corrected day and warns when new activity would shift the blocks", async () => {

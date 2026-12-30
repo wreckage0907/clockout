@@ -92,7 +92,12 @@ describe("codex source", () => {
       ].join("\n"),
     );
     const { events } = await readCodexSession(file);
-    expect(events.map((e) => e.at.toISOString().slice(11, 16))).toEqual(["05:02", "05:03"]);
+    expect(events.map((e) => `${e.at.toISOString().slice(11, 16)} ${e.kind}`)).toEqual([
+      "05:00 sent",
+      "05:01 sent",
+      "05:02 prompt",
+      "05:03 prompt",
+    ]);
   });
 
   it("puts the rest of a session that crosses midnight on the next day", async () => {

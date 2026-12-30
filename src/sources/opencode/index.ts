@@ -147,11 +147,17 @@ function realTitle(title: string | null): string | undefined {
   return title && !/^(New|Child) session - /.test(title) ? title : undefined;
 }
 
-/** A prompt you typed; an assistant reply spans from when it started to when it completed. */
+/** A message, yours or sent in your place; an assistant reply spans from when it started to when it completed. */
 function messageEvents(m: z.infer<typeof messageRow>, cwd: string): SessionEvent[] {
   if (m.type === "user")
-    return m.has_text && !sentForYou(m.opening ?? "")
-      ? [{ at: new Date(m.time_created), kind: "prompt", cwd }]
+    return m.has_text
+      ? [
+          {
+            at: new Date(m.time_created),
+            kind: sentForYou(m.opening ?? "") ? "sent" : "prompt",
+            cwd,
+          },
+        ]
       : [];
   if (m.type !== "assistant") return [];
   const start: SessionEvent = { at: new Date(m.time_created), kind: "agent", cwd };

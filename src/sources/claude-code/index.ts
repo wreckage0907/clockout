@@ -122,26 +122,29 @@ export async function readSession(file: string): Promise<AgentSession> {
         prs.push({ at, pr: `${parsed.prRepository}#${parsed.prNumber}` });
       continue;
     }
-    const kind =
-      parsed.type === "user" && fromYou(parsed) && isHumanPrompt(parsed.message?.content)
-        ? "prompt"
-        : parsed.type === "assistant"
-          ? "agent"
-          : null;
+    const kind = eventKind(parsed);
     if (kind) events.push({ at, kind, cwd: parsed.cwd, branch: parsed.gitBranch });
   }
   // A name you gave it (/rename), or the app running Claude Code did, over Claude Code's own.
   return { sessionId, title: customTitle || aiTitle, events, prs, skipped };
 }
 
+function eventKind(l: Line): SessionEvent["kind"] | null {
+  if (l.type === "assistant") return "agent";
+  // A compaction summary is logged as a message in the middle of a turn.
+  if (l.type !== "user" || l.isCompactSummary || !isHumanPrompt(l.message?.content)) return null;
+  return fromYou(l) ? "prompt" : "sent";
+}
+
 /**
- * A user message you sent, not one Claude Code wrote in your place: a compaction summary, a
- * background task finishing, a message from another session. Older logs don't say, so they count.
+ * A message you sent, not one Claude Code or the app running it wrote in your place: a background
+ * task finishing, a message from another session. The log says so for what you type in the
+ * terminal; when it doesn't say, the words do.
  */
 function fromYou(l: Line): boolean {
-  if (l.isCompactSummary) return false;
-  if (l.origin?.kind && l.origin.kind !== "human") return false;
-  return l.promptSource !== "system" && !sentForYou(contentText(l.message?.content));
+  if (l.promptSource === "system") return false;
+  if (l.origin?.kind) return l.origin.kind === "human";
+  return !sentForYou(contentText(l.message?.content));
 }
 
 /** A typed prompt, as opposed to a tool result or local command output that Claude Code logs as `user`. */

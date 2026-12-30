@@ -33,6 +33,25 @@ describe("t3Threads", () => {
     });
   });
 
+  it("follows a thread up through one that has no session of its own", async () => {
+    const chain: T3Thread[] = [
+      { id: "top", title: "Fix login", sessions: ["s-top"] },
+      { id: "sub", title: "Review it", sessions: [], parent: "top" },
+      { id: "deep", title: "Check a detail", sessions: ["s-deep"], parent: "sub" },
+    ];
+    const deep = { id: "top", title: "Check a detail", subthread: true };
+    expect((await read(chain))["s-deep"]).toEqual(deep);
+    const [top, sub, last] = chain as [T3Thread, T3Thread, T3Thread];
+    for (const payload of ["{}", "{not json"]) {
+      const found = await read(
+        [top, { ...sub, sessions: ["s-sub"] }, last],
+        `UPDATE orchestration_v2_projection_provider_threads SET payload_json = '${payload}' WHERE thread_id = 'sub'`,
+      );
+      expect(Object.keys(found)).toEqual(["s-top", "s-deep"]);
+      expect(found["s-deep"]).toEqual(deep);
+    }
+  });
+
   it("knows every session of a thread that changed agents", async () => {
     const found = await read([{ id: "t", title: "Upgrade", sessions: ["claude-1", "codex-1"] }]);
     expect(Object.keys(found)).toEqual(["claude-1", "codex-1"]);

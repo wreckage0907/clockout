@@ -139,6 +139,18 @@ describe("a conversation is one piece of work", () => {
     expect(rows(d)).toEqual(["Development: Session a", "Development: Session b"]);
   });
 
+  it("and ends with the day, when it's switching back and forth past midnight", () => {
+    // The second leaves off exactly at midnight.
+    for (const then of ["23:59", "23:55"]) {
+      const d = day(
+        prompt("23:50", "a"),
+        turn("23:51", "23:59", "a", { end: new Date(at("23:51").getTime() + 15 * 60_000) }),
+        prompt(then, "b"),
+      );
+      expect(blocks(d)).toEqual([`23:50-${then} Session a`, `${then}-00:00 Session b`]);
+    }
+  });
+
   it("showing only its own agents' turns as evidence", () => {
     const d = day(
       prompt("10:00", "a", { thread: "T" }),
@@ -263,6 +275,32 @@ describe("a pull request belongs to one conversation", () => {
     const d = day(github("pr", "14:00", 7), github("review_comment", "15:00", 7));
     expect(d.blocks.map((b) => b.kind)).toEqual(["work", "work"]);
     expect(rows(d)).toEqual(["Development: Pull 7 (PR #7)"]);
+    const from = day(
+      prompt("10:00", "a", { branch: "feat/pr-7-work" }),
+      github("pr", "10:05", 7),
+      github("review_comment", "10:20", 7),
+      github("review", "15:00", 7),
+    );
+    expect(blocks(from)).toEqual([
+      "10:00-10:25 Session a (PR #7)",
+      "14:45-15:05 Session a (PR #7)",
+    ]);
+  });
+
+  it("the one in its own repo, when another in the project has a branch of that name", () => {
+    const both = fixtureConfig({
+      projects: ["acme/api", "acme/cli"].map((repo) => ({ name: "Shop", match: { repo } })),
+    });
+    const on = { branch: "fix/tests" };
+    const acts = [
+      prompt("10:00", "cli", { ...on, repo: "acme/cli" }),
+      prompt("10:30", "api", on),
+      github("pr", "10:40", 7, { ...on, repo: "acme/cli", refs: ["pr:acme/cli#7"] }),
+    ];
+    expect(rows(buildDay(D, acts, both))).toEqual([
+      "Development: Session cli (PR #7)",
+      "Development: Session api",
+    ]);
   });
 
   it("still named when its moment went to something else", () => {
@@ -336,12 +374,12 @@ describe("reviewing is one piece of work", () => {
   });
 
   it("nor one that only linked it, or those in another project", () => {
-    const web = { repo: "acme/web" };
+    const ops = { project: "Ops" };
     const d = day(
       prompt("10:00", "a"),
       link("10:01", "a", 7),
-      prompt("11:00", "b", { title: "Check PR 7", ...web }),
-      prompt("11:10", "c", { title: "Ship PR 7", ...web }),
+      prompt("11:00", "b", { title: "Check PR 7", ...ops }),
+      prompt("11:10", "c", { title: "Ship PR 7", ...ops }),
       github("review", "12:00", 7),
     );
     expect(rows(d)).toEqual([
@@ -349,6 +387,34 @@ describe("reviewing is one piece of work", () => {
       "Development: Check PR 7",
       "Development: Ship PR 7",
       "Code Review: Review Pull 7 (PR #7)",
+    ]);
+  });
+
+  it("nor one in another repo of the project, whose own #7 it is", () => {
+    const both = fixtureConfig({
+      projects: ["acme/api", "acme/cli", "me/api"].map((repo) => ({
+        name: "Shop",
+        match: { repo },
+      })),
+    });
+    const cli = { repo: "acme/cli" };
+    const pr = (hhmm: string, repo: string) =>
+      github("review", hhmm, 7, { repo, title: `Pull ${repo}`, refs: [`pr:${repo}#7`] });
+    const kinds = (...acts: Activity[]) => rows(buildDay(D, acts, both));
+    expect(
+      kinds(prompt("10:00", "a", { title: "Fix #7", ...cli }), pr("12:00", "acme/api")),
+    ).toEqual(["Development: Fix #7", "Code Review: Review Pull acme/api (PR #7)"]);
+    // Each goes with its own repo's, also from a fork of it.
+    expect(
+      kinds(
+        prompt("09:00", "a", { title: "Check PR 7", ...cli }),
+        prompt("10:00", "b", { title: "Check PR 7", repo: "me/API" }),
+        pr("12:00", "acme/api"),
+        pr("15:00", "acme/cli"),
+      ),
+    ).toEqual([
+      "Code Review: Review Pull acme/cli (PR #7)",
+      "Code Review: Review Pull acme/api (PR #7)",
     ]);
   });
 

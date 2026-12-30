@@ -82,7 +82,7 @@ export function fakeActions(
       if (opts.stale && !o?.refresh)
         return {
           stored: { ...start, edits: [{ at: "", ops: [] }] },
-          warnings: ["There's newer activity that can't be merged under your corrections."],
+          warnings: ["This day's activity changed, and can't be merged under your corrections."],
           kept: true,
           stale: true,
         };

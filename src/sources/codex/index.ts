@@ -143,9 +143,9 @@ type Payload = NonNullable<z.infer<typeof line>["payload"]>;
  */
 function eventKind(type: string, payload: Payload | undefined): SessionEvent["kind"] | null {
   if (type === "event_msg") {
-    if (payload?.type === "user_message") return promptOrNull(payload.message);
+    if (payload?.type === "user_message") return messageKind(payload.message);
     if (payload?.type === "item_completed" && payload.item?.type === "UserMessage")
-      return promptOrNull(payload.item.content);
+      return messageKind(payload.item.content);
     return null;
   }
   if (type !== "response_item") return null;
@@ -153,8 +153,8 @@ function eventKind(type: string, payload: Payload | undefined): SessionEvent["ki
   return "agent";
 }
 
-function promptOrNull(content: unknown): "prompt" | null {
-  return sentForYou(contentText(content)) ? null : "prompt";
+function messageKind(content: unknown): "prompt" | "sent" {
+  return sentForYou(contentText(content)) ? "sent" : "prompt";
 }
 
 /** Reviews and helpers Codex starts on its own; their time is already in the parent session. */
