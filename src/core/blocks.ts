@@ -114,10 +114,7 @@ export function buildDay(date: string, activities: readonly Activity[], config: 
     acts.filter((a) => a.actor === "agent"),
   );
   const spans = buildSpans(human, turns, idle, works);
-  // A reply can run past midnight, and the reading before a review start before it.
-  let pieces = foldSlivers(resolveOverlaps(spans))
-    .map((p) => ({ ...p, start: Math.max(p.start, from), end: Math.min(p.end, to) }))
-    .filter((p) => p.end > p.start);
+  let pieces = foldSlivers(resolveOverlaps(spans));
 
   // Accepted meetings win over work; note when you were busy during one.
   for (const m of attended) {
@@ -132,6 +129,11 @@ export function buildDay(date: string, activities: readonly Activity[], config: 
     }
     pieces = pieces.flatMap((p) => subtract(p, ms, me));
   }
+  // A reply can run past midnight, and the reading before a review start before it. Cut last, so
+  // what's left of a piece isn't taken for a sliver.
+  pieces = pieces
+    .map((p) => ({ ...p, start: Math.max(p.start, from), end: Math.min(p.end, to) }))
+    .filter((p) => p.end > p.start);
 
   for (const m of unsure) {
     const overlapping = pieces.find(
@@ -308,7 +310,7 @@ function buildSpans(
     let end = t + TAIL;
     if (h.kind === "prompt" && h.sessionId) {
       const reply = turns.find((x) => x.sessionId === h.sessionId && x.start.getTime() >= t);
-      if (reply?.end) end = Math.max(end, reply.end.getTime() + TAIL);
+      if (reply?.end && !reply.unprompted) end = Math.max(end, reply.end.getTime() + TAIL);
     }
     end = Math.min(end, t + idle);
     const project = h.project ?? "Unsorted";

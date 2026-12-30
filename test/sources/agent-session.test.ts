@@ -63,14 +63,22 @@ it("a message sent in your place starts a turn of its own, and isn't a prompt", 
       { at: at("11:00"), kind: "sent" },
       { at: at("11:01"), kind: "agent" },
       { at: at("11:05"), kind: "agent" },
+      { at: at("12:00"), kind: "prompt" },
+      { at: at("12:01"), kind: "agent" },
     ],
   };
   const range = { from: at("00:00"), to: at("23:59") };
   const found: string[] = [];
   const time = (d?: Date) => d?.toISOString().slice(11, 16) ?? "";
   for await (const a of sessionActivities("test", session, range, async () => undefined))
-    found.push(`${a.kind} ${time(a.start)}-${time(a.end)}`);
-  expect(found).toEqual(["prompt 10:00-", "agent_turn 10:01-10:02", "agent_turn 11:01-11:05"]);
+    found.push(`${a.kind} ${time(a.start)}-${time(a.end)}${a.unprompted ? " unprompted" : ""}`);
+  expect(found).toEqual([
+    "prompt 10:00-",
+    "agent_turn 10:01-10:02",
+    "agent_turn 11:01-11:05 unprompted",
+    "prompt 12:00-",
+    "agent_turn 12:01-12:01",
+  ]);
 });
 
 it("a day has what happened from its first moment up to the next day's", async () => {

@@ -83,6 +83,7 @@ export async function* sessionActivities(
   };
 
   let turn: { first: SessionEvent; last: SessionEvent } | null = null;
+  let unprompted: true | undefined;
   const flush = async (): Promise<Activity | null> => {
     if (!turn || !inRange(turn.first.at)) return null;
     return withRepo({
@@ -91,6 +92,7 @@ export async function* sessionActivities(
       actor: "agent",
       start: turn.first.at,
       end: turn.last.at,
+      unprompted,
     });
   };
 
@@ -102,6 +104,7 @@ export async function* sessionActivities(
     const done = await flush();
     if (done) yield done;
     turn = null;
+    unprompted = e.kind === "sent" || undefined;
     if (e.kind === "prompt" && inRange(e.at))
       yield await withRepo({ ...base(e), kind: "prompt", actor: "human", start: e.at });
   }

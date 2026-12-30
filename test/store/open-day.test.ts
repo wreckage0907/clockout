@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openDay } from "../../src/collect";
+import { rowKey, setRowMinutesOps, timesheetRows } from "../../src/core/timesheet";
 import type { Activity, Block } from "../../src/core/types";
 import type { Source } from "../../src/sources/types";
 import { DayStore } from "../../src/store/json-store";
@@ -291,6 +292,50 @@ describe("corrections and new activity", () => {
     expect(again.stored.day.blocks.map((b) => [b.summary, b.minutes])).toEqual([["B", 60]]);
     expect(again.stale).toBe(true);
     expect(again.warnings.join(" ")).toMatch(/can't be merged under your corrections/);
+  });
+
+  it("never joins or splits rows you corrected", async () => {
+    const { commitEdits } = await import("../../src/corrections");
+    const homeDir = await mkdtemp(join(tmpdir(), "clockout-t3-"));
+    const open = (s: DayStore) =>
+      openDay(FIXTURE_DATE, fakeConfig, s, { sources, ctx: { homeDir, env: {} } });
+    const session = (hhmm: string, sessionId: string, title: string) => ({
+      ...prompt(hhmm, sessionId),
+      title,
+    });
+    // Two rows, each sent to its own ERP task; then T3 Code says they're one thread.
+    const joined = await store();
+    feed = [session("10:00", "a", "Limit logins"), session("11:00", "b", "Load test")];
+    let { stored } = await open(joined);
+    for (const [id, task] of [
+      ["b1", "TASK-1"],
+      ["b2", "TASK-2"],
+    ] as const)
+      ({ stored } = await commitEdits(
+        stored,
+        [{ op: "send_to", id, task, label: task }],
+        fakeConfig,
+        joined,
+      ));
+    await plantT3(join(homeDir, ".t3"), [
+      { id: "T", title: "Limit logins", sessions: ["a"] },
+      { id: "S", title: "Load test", sessions: ["b"], parent: "T" },
+    ]);
+    const after = await open(joined);
+    expect(after.stored.day.blocks.map((b) => b.sendTo?.task)).toEqual(["TASK-1", "TASK-2"]);
+    expect(after.stored.day.blocks.map((b) => b.summary)).toEqual(["Limit logins", "Load test"]);
+    expect(after.stale).toBe(true);
+
+    // One row of two blocks, its length set on the first; then one of them gets another name.
+    const split = await store();
+    feed = [session("10:00", "c", "Fix tests"), session("14:00", "d", "Fix tests")];
+    ({ stored } = await open(split));
+    const ops = setRowMinutesOps(stored.day, rowKey(stored.day.blocks[0] as Block), 60);
+    await commitEdits(stored, ops, fakeConfig, split);
+    feed = [session("10:00", "c", "Fix tests"), session("14:00", "d", "Fix the CSV tests")];
+    const renamed = await open(split);
+    expect(timesheetRows(renamed.stored.day, fakeConfig).map((r) => r.hours)).toEqual([1]);
+    expect(renamed.stale).toBe(true);
   });
 
   it("replays them only while each block starts when it did, in its project, with what you did", async () => {

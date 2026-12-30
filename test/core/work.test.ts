@@ -151,6 +151,13 @@ describe("a conversation is one piece of work", () => {
     }
   });
 
+  it("counting an agent's reply to you, not to a message an app sent it", () => {
+    const later = turn("10:10", "10:14", "a", { unprompted: true });
+    expect(blocks(day(prompt("10:00", "a"), later))).toEqual(["10:00-10:05 Session a"]);
+    const replied = turn("10:01", "10:03", "a");
+    expect(blocks(day(prompt("10:00", "a"), replied, later))).toEqual(["10:00-10:08 Session a"]);
+  });
+
   it("showing only its own agents' turns as evidence", () => {
     const d = day(
       prompt("10:00", "a", { thread: "T" }),
@@ -328,6 +335,20 @@ describe("a pull request belongs to one conversation", () => {
   });
 });
 
+it("a pull request opened as a meeting ran up to midnight is still on the day", () => {
+  const meeting: Activity = {
+    ...github("meeting", "23:30", 0),
+    title: "Sync",
+    end: at("23:57"),
+    attendance: "accepted",
+    refs: ["event:1"],
+    project: "Meetings",
+  };
+  const on = { branch: "feat/pr-7-work" };
+  const d = day(meeting, prompt("23:56", "a", on), github("pr", "23:58", 7));
+  expect(blocks(d)).toEqual(["23:30-23:57 Sync", "23:57-00:00 Session a (PR #7)"]);
+});
+
 describe("reviewing is one piece of work", () => {
   it("across the day, with the conversation where you tried the pull request out", () => {
     const d = day(
@@ -416,6 +437,61 @@ describe("reviewing is one piece of work", () => {
       "Code Review: Review Pull acme/cli (PR #7)",
       "Code Review: Review Pull acme/api (PR #7)",
     ]);
+  });
+
+  describe("when a title or repo says which pull request", () => {
+    const shop = fixtureConfig({
+      projects: ["acme/api", "other/api", "acme/cli"].map((repo) => ({
+        name: "Shop",
+        match: { repo },
+      })),
+    });
+    const pr = (hhmm: string, repo: string) =>
+      github("review", hhmm, 7, { repo, title: `Pull ${repo}`, refs: [`pr:${repo}#7`] });
+    /** What a session in acme/api with this title counts as, with these reviewed later. */
+    const first = (title: string, ...reviewed: string[]) => {
+      const acts = [
+        prompt("09:00", "a", { title }),
+        ...reviewed.map((repo, i) => pr(`${12 + i * 2}:00`, repo)),
+      ];
+      return buildDay(D, acts, shop).blocks[0]?.summary;
+    };
+
+    it("its own repo's comes before a namesake's", () => {
+      expect(first("Check PR 7", "other/api", "acme/api")).toBe("Review Pull acme/api (PR #7)");
+      expect(first("Check PR 7", "acme/api", "other/api")).toBe("Review Pull acme/api (PR #7)");
+    });
+
+    it("a title naming a repo means that repo's", () => {
+      const cli = "Review Pull acme/cli (PR #7)";
+      for (const title of [
+        "Try acme/cli#7",
+        "Try cli#7",
+        "Try https://github.com/acme/CLI/pull/7",
+      ]) {
+        expect([title, first(title, "acme/api")]).toEqual([title, title]);
+        expect([title, first(title, "acme/api", "acme/cli")]).toEqual([title, cli]);
+      }
+      expect(first("Try other/api#7", "acme/api")).toBe("Try other/api#7");
+      expect(first("Try acme/api#7", "acme/api")).toBe("Review Pull acme/api (PR #7)");
+    });
+
+    it("a branch of the same name in another repo isn't its branch, nor is having none", () => {
+      const reviewed = (branch: string) => ({ ...pr("12:00", "acme/api"), branch });
+      const kinds = (extra: Partial<Activity>, branch: string) =>
+        buildDay(D, [prompt("09:00", "a", extra), reviewed(branch)], shop).blocks.map(
+          (b) => b.kind,
+        );
+      const on = { branch: "fix/tests" };
+      expect(kinds(on, "fix/tests")).toEqual(["review", "review"]);
+      expect(kinds({ ...on, repo: "acme/cli" }, "fix/tests")).toEqual(["work", "review"]);
+      expect(kinds({ branch: undefined }, "develop")).toEqual(["work", "review"]);
+    });
+
+    it("a build's number isn't one", () => {
+      for (const title of ["Investigate CI build #7", "Why did run #7 fail", "Rerun job #7"])
+        expect(first(title, "acme/api")).toBe(title);
+    });
   });
 
   it("each pull request on its own", () => {

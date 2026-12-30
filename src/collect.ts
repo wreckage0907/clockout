@@ -6,7 +6,8 @@ import { buildDay } from "./core/blocks";
 import { applyEdits } from "./core/edits";
 import { cleanText } from "./core/text";
 import { dayRange } from "./core/time";
-import type { Activity, Day } from "./core/types";
+import { rowKey } from "./core/timesheet";
+import type { Activity, Block, Day } from "./core/types";
 import { getSource } from "./sources";
 import { type SessionThread, t3Threads } from "./sources/t3-code";
 import type { Source, SourceContext } from "./sources/types";
@@ -226,8 +227,8 @@ export async function openDay(
 /**
  * Re-applies saved corrections to a freshly built draft, so new activity shows up under them.
  * Only when every block of the original draft is still there with the same id, start and
- * project, and has everything you did in it (more may only be added); otherwise a correction
- * could land on other work.
+ * project, has everything you did in it (more may only be added), and shares its timesheet row
+ * with the same blocks; otherwise a correction could land on other work.
  */
 function replayEdits(
   saved: StoredDay,
@@ -236,13 +237,14 @@ function replayEdits(
 ): { day: Day; history: Day[] } | null {
   const original = saved.history[0];
   if (!original) return null;
-  const same = original.blocks.every((o) => {
-    const b = draft.blocks.find((x) => x.id === o.id);
+  const kept = original.blocks.flatMap((o) => draft.blocks.find((x) => x.id === o.id) ?? []);
+  const same = original.blocks.every((o, i) => {
+    const b = kept[i];
     if (b?.start.getTime() !== o.start.getTime() || b.project !== o.project) return false;
     const now = new Set(b.evidence.map(actionKey));
     return o.evidence.every((a) => a.actor === "agent" || now.has(actionKey(a)));
   });
-  if (!same) return null;
+  if (!same || rowsOf(original.blocks) !== rowsOf(kept)) return null;
   let day = draft;
   const history: Day[] = [];
   for (const record of saved.edits) {
@@ -252,6 +254,11 @@ function replayEdits(
     day = r.day;
   }
   return { day, history };
+}
+
+/** Which blocks share a timesheet row, whatever the rows are called. */
+function rowsOf(blocks: Block[]): string {
+  return blocks.map((b) => blocks.findIndex((x) => rowKey(x) === rowKey(b))).join();
 }
 
 /** Names one thing you did: when, and in which session, pull request, issue or meeting. */

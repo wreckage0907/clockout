@@ -28,11 +28,18 @@ function prOfBranch(branch: string): string | undefined {
   return /(?:^|\/)(?:pr|pull)[-_/]?(\d+)(?:\/head)?$/i.exec(branch)?.[1];
 }
 
-/** PR numbers a session title names: "Verify PR 2305 locally", "Review #2305". */
-function prsInTitle(title: string): string[] {
-  return [...title.matchAll(/(?:\bPR\s*#?|\bpull(?:\s+request)?\s*[#/]?|#)(\d+)\b/gi)].map(
-    (m) => m[1] as string,
-  );
+/**
+ * PRs a session title names, with the repo if it says: "Verify PR 2305 locally", "Review #2305",
+ * "Fix acme/web#7", "github.com/acme/web/pull/7". The number of a build, run or job isn't one.
+ */
+const PR_IN_TITLE =
+  /(?:\bPR\s*#?|(?:([\w.-]{1,100}\/[\w.-]{1,100})\/)?\bpull(?:\s+request)?\s*[#/]?|([\w.-]{1,100}(?:\/[\w.-]{1,100})?)?(?<!\b(?:build|run|job)\s+)#)(\d+)\b/gi;
+
+function prsInTitle(title: string): { repo?: string | undefined; n: string }[] {
+  return [...title.matchAll(PR_IN_TITLE)].map((m) => ({
+    repo: (m[1] ?? m[2])?.toLowerCase(),
+    n: m[3] as string,
+  }));
 }
 
 /**
@@ -99,7 +106,8 @@ function conversationsReviewing(
     const ref = prOf(a);
     if (!ref) return [];
     const [repo, n] = ref.slice("pr:".length).split("#") as [string, string];
-    return [{ project: a.project, repo: repoName(repo), ref, branch: workBranch(a.branch), n }];
+    const branch = workBranch(a.branch);
+    return [{ project: a.project, repo: repo.toLowerCase(), ref, branch, n }];
   });
   const opened = new Set(
     human.flatMap((a) => (a.kind === "pr" ? [owners.get(prOf(a) ?? "")] : [])),
@@ -108,13 +116,19 @@ function conversationsReviewing(
   for (const a of [...human, ...agents]) {
     const conversation = conversationOf(a);
     if (!conversation || opened.has(conversation)) continue;
-    const pr = reviewed.find(
+    const here = (r: { repo: string }) => !a.repo || repoName(a.repo) === repoName(r.repo);
+    const named = prsInTitle(a.title ?? "");
+    const tried = reviewed.filter(
       (r) =>
         r.project === a.project &&
-        (!a.repo || r.repo === repoName(a.repo)) &&
-        ((a.branch && (r.branch === a.branch || r.n === prOfBranch(a.branch))) ||
-          (a.title && prsInTitle(a.title).includes(r.n))),
+        ((a.branch && here(r) && (r.branch === a.branch || r.n === prOfBranch(a.branch))) ||
+          named.some(
+            ({ repo, n }) =>
+              n === r.n && (repo ? repo === r.repo || repo === repoName(r.repo) : here(r)),
+          )),
     );
+    // A repo of the same name can be your fork, but its own comes first.
+    const pr = tried.find((r) => r.repo === a.repo?.toLowerCase()) ?? tried[0];
     if (pr) out.set(conversation, pr.ref);
   }
   return out;

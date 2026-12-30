@@ -44,6 +44,8 @@ export interface Activity {
    */
   thread?: string;
   subthread?: boolean;
+  /** An agent's turn that answers a message sent in your place, not one you typed. */
+  unprompted?: boolean;
   /** Stable references, e.g. "pr:owner/repo#42", "jira:ABC-123", "event:<uid>". */
   refs?: string[];
   attendance?: Attendance;
