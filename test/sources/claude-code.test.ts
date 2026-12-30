@@ -152,6 +152,7 @@ describe("isHumanPrompt", () => {
         user("05:50", { isSidechain: true }), // what an agent asked its subagent
         user("05:55", { isMeta: true }),
         user("05:58", { promptSource: "system" }),
+        user("05:58", { message: undefined }),
         user("05:59", { timestamp: "yesterday" }),
       ].join("\n"),
     );

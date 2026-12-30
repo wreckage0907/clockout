@@ -103,6 +103,13 @@ describe("openDay", () => {
     expect(logged).toContain("T3 Code threads");
     expect(stored.day.blocks.length).toBeGreaterThan(0);
 
+    // With nowhere to log it, the day is the same.
+    const unlogged = await openDay(FIXTURE_DATE, config, await store(), {
+      ctx: { ...ctx(claudeDir), homeDir },
+    });
+    expect(unlogged.stored.day).toEqual(stored.day);
+    expect(unlogged.warnings).toEqual(warnings);
+
     // A day without agent sessions has no use for them, so it doesn't look.
     const quiet = await openDay("2026-10-10", config, await store(), {
       ctx: { ...ctx(claudeDir), homeDir },
