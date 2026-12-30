@@ -45,7 +45,7 @@ src/cli.ts        entry; checks the Node version, then loads main.ts
 src/main.ts       wires commander to commands/
 src/commands/     one file per subcommand; thin
 src/core/         domain logic. No IO, no Ink, no process access.
-src/sources/      one folder per source; each only emits Activity records (GitHub's open-work.ts also answers what's still open, for standups)
+src/sources/      one folder per source; each only emits Activity records (GitHub's open-work.ts also answers what's still open, for standups; t3-code.ts only says which sessions are one thread)
 src/ai/           LlmBackend interface + backends; prompts and output schemas
 src/tui/          Ink components. Render state; never fetch.
 src/export/       formatters for clipboard, Markdown, CSV; send.ts writes where an export's `to` says

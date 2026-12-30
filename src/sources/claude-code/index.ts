@@ -38,6 +38,8 @@ const line = z.object({
   promptSource: z.string().optional(),
   aiTitle: z.string().optional(),
   customTitle: z.string().optional(),
+  prNumber: z.number().optional(),
+  prRepository: z.string().optional(),
   message: z.object({ content: z.unknown() }).optional(),
 });
 type Line = z.infer<typeof line>;
@@ -88,6 +90,7 @@ async function* sessionFiles(
 
 export async function readSession(file: string): Promise<AgentSession> {
   const events: SessionEvent[] = [];
+  const prs: NonNullable<AgentSession["prs"]> = [];
   let aiTitle: string | undefined;
   let customTitle: string | undefined;
   let sessionId = "";
@@ -114,6 +117,11 @@ export async function readSession(file: string): Promise<AgentSession> {
       skipped++;
       continue;
     }
+    if (parsed.type === "pr-link") {
+      if (parsed.prRepository && parsed.prNumber)
+        prs.push({ at, pr: `${parsed.prRepository}#${parsed.prNumber}` });
+      continue;
+    }
     const kind =
       parsed.type === "user" && fromYou(parsed) && isHumanPrompt(parsed.message?.content)
         ? "prompt"
@@ -123,7 +131,7 @@ export async function readSession(file: string): Promise<AgentSession> {
     if (kind) events.push({ at, kind, cwd: parsed.cwd, branch: parsed.gitBranch });
   }
   // A name you gave it (/rename), or the app running Claude Code did, over Claude Code's own.
-  return { sessionId, title: customTitle || aiTitle, events, skipped };
+  return { sessionId, title: customTitle || aiTitle, events, prs, skipped };
 }
 
 /**

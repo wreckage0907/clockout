@@ -15,10 +15,15 @@ export function heuristicSummary(block: Pick<Block, "kind" | "evidence" | "proje
     return pr?.title ? `Review ${pr.title}${n ? ` (PR #${n})` : ""}` : "Code review";
   }
 
-  const opened = ev.find((a) => a.kind === "pr");
-  const prSuffix = opened && prNumber(opened) ? ` (PR #${prNumber(opened)})` : "";
+  const opened = ev.filter((a) => a.kind === "pr");
+  const numbers = [...new Set(opened.map(prNumber))].filter((n) => n !== undefined);
+  const prSuffix = numbers.length ? ` (PR ${numbers.map((n) => `#${n}`).join(", ")})` : "";
+  // A thread's own name says more than the names of the subthreads it started.
+  const prompts = ev.filter((a) => a.kind === "prompt");
   const title =
-    mostCommon(ev.filter((a) => a.kind === "prompt").map((a) => a.title)) ?? opened?.title;
+    mostCommon(prompts.filter((a) => !a.subthread).map((a) => a.title)) ??
+    mostCommon(prompts.map((a) => a.title)) ??
+    opened[0]?.title;
   if (title) return `${title}${prSuffix}`;
 
   const talk = ev.find((a) => (a.kind === "issue" || a.kind === "comment") && a.title);

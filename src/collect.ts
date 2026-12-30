@@ -8,6 +8,7 @@ import { cleanText } from "./core/text";
 import { dayRange } from "./core/time";
 import type { Activity, Day } from "./core/types";
 import { getSource } from "./sources";
+import { type SessionThread, t3Threads } from "./sources/t3-code";
 import type { Source, SourceContext } from "./sources/types";
 import type { DayStore, StoredDay } from "./store/json-store";
 
@@ -52,19 +53,44 @@ export async function collect(
       return { id: source.id, out };
     }),
   );
-  const activities: Activity[] = [];
+  const found: Activity[] = [];
   const ok = new Set<string>();
   results.forEach((r, i) => {
     if (r.status === "fulfilled") {
       // Not push(...out): a huge day overflows the call stack.
-      for (const a of r.value.out) activities.push(cleaned(a));
+      for (const a of r.value.out) found.push(a);
       ok.add(r.value.id);
     } else {
       warnings.push(r.reason instanceof Error ? r.reason.message : String(r.reason));
       log?.(`source ${config.sources[i]?.type ?? "?"}`, r.reason);
     }
   });
-  return { activities, warnings, ok };
+  let threads: ReadonlyMap<string, SessionThread> = new Map();
+  if (found.some((a) => a.sessionId)) {
+    try {
+      threads = await t3Threads(full);
+    } catch (err) {
+      // Every subthread is then an entry of its own, so say so; the day itself is complete.
+      warnings.push(
+        "T3 Code: couldn't read which threads belong together (busy, or a newer format), so subthreads show on their own.",
+      );
+      log?.("T3 Code threads", err);
+    }
+  }
+  return { activities: found.map((a) => cleaned(inThread(a, threads))), warnings, ok };
+}
+
+/** An agent's session with the thread it's part of, and the thread's title if it has none. */
+function inThread(a: Activity, threads: ReadonlyMap<string, SessionThread>): Activity {
+  const t = a.sessionId ? threads.get(a.sessionId) : undefined;
+  if (!t) return a;
+  const title = a.title ?? t.title;
+  return {
+    ...a,
+    thread: t.id,
+    ...(t.subthread ? { subthread: true } : {}),
+    ...(title ? { title } : {}),
+  };
 }
 
 /** Words from outside (titles, branches) as one line of plain text, before they reach the screen. */

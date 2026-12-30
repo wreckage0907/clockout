@@ -358,12 +358,12 @@ describe("GitHub activity", () => {
   });
 
   it("counts trying out a PR you reviewed on its branch as reviewing it", () => {
-    for (const branch of ["pr-212", "feat/login-rate-limit", "pull/212/head"]) {
+    for (const branch of ["pr-212", "pr212", "feat/login-rate-limit", "pull/212/head"]) {
       const day = buildDay(
         D,
         [
-          prompt("14:00", { branch, title: "Verify PR 212 locally" }),
-          prompt("14:15", { branch, title: "Verify PR 212 locally" }),
+          prompt("14:00", { branch, title: "Try the login fix" }),
+          prompt("14:15", { branch, title: "Try the login fix" }),
           pr("review", "14:30"),
         ],
         config,
@@ -399,13 +399,26 @@ describe("GitHub activity", () => {
     }
   });
 
-  it("leaves a branch that only mentions a number alone", () => {
-    const day = buildDay(
-      D,
-      [prompt("14:00", { branch: "fix/issue-212" }), pr("review", "16:00")],
-      config,
-    );
-    expect(day.blocks.map((b) => b.kind)).toEqual(["work", "review"]);
+  it("knows the ways a title names a PR, and leaves other numbers alone", () => {
+    const kinds = (extra: Partial<Activity>) =>
+      buildDay(D, [prompt("14:00", extra), pr("review", "16:00")], config).blocks.map(
+        (b) => b.kind,
+      );
+    for (const title of [
+      "Verify PR 212",
+      "Verify PR212",
+      "Verify pr  #212",
+      "Verify #212",
+      "Verify pull 212",
+      "Verify pull/212",
+      "Verify pull request 212",
+      "Verify pull  request 212",
+    ])
+      expect([title, ...kinds({ title })]).toEqual([title, "review", "review"]);
+    for (const title of ["Handle 212 users", "Fix PR 2120", "Pulled 212 rows"])
+      expect([title, ...kinds({ title })]).toEqual([title, "work", "review"]);
+    for (const branch of ["fix/issue-212", "pr-212-follow-up"])
+      expect([branch, ...kinds({ branch })]).toEqual([branch, "work", "review"]);
   });
 
   it("folds a comment on an issue into what you were doing in that project", () => {

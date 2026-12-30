@@ -3,6 +3,7 @@ import type { DescriptionStyle } from "../config/schema";
 import { hasSecret, redactSecrets } from "../core/secrets";
 import { prNumber, workBranch } from "../core/summarize";
 import { cleanText } from "../core/text";
+import { rowKey } from "../core/timesheet";
 import type { Block, Day } from "../core/types";
 import type { LlmBackend } from "./types";
 
@@ -37,13 +38,13 @@ function systemFor(style: DescriptionStyle, memories: readonly string[] = []): s
       : "",
     remembered(memories),
   ].join("");
-  return `You write timesheet descriptions. For each block of work you get the evidence: coding-session titles, pull requests, branches, reviewed PRs, issues opened or commented on.
-Write one description per block id:
+  return `You write timesheet descriptions. For each piece of work in a day you get the evidence: coding-session titles, pull requests, branches, reviewed PRs, issues opened or commented on.
+Write one description per id:
 - ${LENGTH[style.length].rule}; ${FORMAT[style.format]}.
-- Keep PR numbers as "(PR #n)" when a PR was opened or reviewed in the block.
+- Keep PR numbers as "(PR #n)" when a PR was opened or reviewed.
 - Say what was worked on, never where: no branch names, no "on the develop branch". A branch's name is only a hint at what the work was.
 - Only use facts in the evidence. No guesses, no caveats, no mention of what you can't see.
-- Blocks of the same work (same session or PR) get the same description, word for word.
+- Each id is a different piece of work and its own timesheet entry: no two get the same description.
 - Plain text, no quotes, no trailing period.${own}`;
 }
 
@@ -120,19 +121,23 @@ export async function summarizeDay(
   memories: readonly string[] = [],
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
-  // Blocks with the same evidence are one question, so they get one description and stay one
-  // timesheet row however the AI words it.
-  const todo = new Map<string, Block[]>();
+  // The draft's blocks of one timesheet row are one piece of work: they're one question, about
+  // all their evidence, so they stay one row however the AI words it.
+  const works = new Map<string, Block[]>();
   for (const b of day.blocks) {
-    if (b.kind === "meeting" || !saysWhat(b)) continue;
+    if (b.kind !== "meeting") works.set(rowKey(b), [...(works.get(rowKey(b)) ?? []), b]);
+  }
+  const asked: { signature: string; b: Block; blocks: Block[] }[] = [];
+  for (const blocks of works.values()) {
+    const b = { ...(blocks[0] as Block), evidence: blocks.flatMap((x) => x.evidence) };
+    if (!saysWhat(b)) continue;
     const signature = blockSignature(b, style, memories);
     const hit = cache[signature];
-    if (hit) result.set(b.id, hit);
-    else todo.set(signature, [...(todo.get(signature) ?? []), b]);
+    if (hit) for (const x of blocks) result.set(x.id, hit);
+    else asked.push({ signature, b, blocks });
   }
-  if (todo.size === 0) return result;
+  if (asked.length === 0) return result;
 
-  const asked = [...todo].flatMap(([signature, [b]]) => (b ? [{ signature, b }] : []));
   // A session title can hold a pasted key: it isn't sent.
   const prompt = redactSecrets(
     JSON.stringify(
@@ -146,15 +151,15 @@ export async function summarizeDay(
     prompt,
     schema: outputFor(style),
   });
-  const wanted = new Map(asked.map((a) => [a.b.id, a.signature]));
+  const wanted = new Map(asked.map((a) => [a.b.id, a]));
   for (const { id, summary } of summaries) {
-    const signature = wanted.get(id);
-    if (signature === undefined) continue;
+    const work = wanted.get(id);
+    if (!work) continue;
     const clean = cleanText(summary).replace(/\.$/, "");
     // Never onto the timesheet: the title it came from stays instead.
     if (hasSecret(clean)) continue;
-    for (const b of todo.get(signature) ?? []) result.set(b.id, clean);
-    cache[signature] = clean;
+    for (const b of work.blocks) result.set(b.id, clean);
+    cache[work.signature] = clean;
   }
   return result;
 }

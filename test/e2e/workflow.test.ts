@@ -77,9 +77,8 @@ describe("drafting a day", () => {
     expect(json.timezone).toBe("Asia/Kolkata");
     expect(json.rows).toEqual([
       row("Meetings", "Meetings", 0.5, "Daily standup"),
-      row("acme/api", "Development", 1.25, "Fix auth token refresh"),
+      row("acme/api", "Development", 2, "Fix auth token refresh (PR #87)"),
       row("acme/api", "Development", 0.25, "Rate limit the login endpoint"),
-      row("acme/api", "Development", 0.75, "Fix auth token refresh (PR #87)"),
       row("acme/api", "Development", 0.5, "Fix rate limit"),
       row("acme/api", "Development", 0.25, "Paginate the invoices endpoint"),
       row("dev-example/clockout", "Development", 2.5, "Build export command (PR #48)"),
@@ -154,7 +153,7 @@ describe("exporting the saved day", () => {
 
     const tsv = await sb.run(["export", DATE, "-f", "tsv", "--no-ai"], { env });
     expect(tsv.stdout.trimEnd().split("\n")[1]).toBe(
-      "2026-10-16\tacme/api\tDevelopment\t1.25\tFix auth token refresh",
+      "2026-10-16\tacme/api\tDevelopment\t2.00\tFix auth token refresh (PR #87)",
     );
   });
 
@@ -180,7 +179,7 @@ describe("exporting the saved day", () => {
     const r = await sb.run(["export", DATE, "-o", out, "--no-ai"], { env });
     expect(r.code).toBe(0);
     expect(r.stdout).toBe("");
-    expect(r.stderr.split("\n")[0]).toBe(`Wrote 10 rows to ${out}.`);
+    expect(r.stderr.split("\n")[0]).toBe(`Wrote 9 rows to ${out}.`);
     expect(r.stderr).toContain("5 open questions; unconfirmed meetings aren't included.");
     expect(await readFile(out, "utf8")).toBe(
       (await sb.run(["export", DATE, "--no-ai"], { env })).stdout,
@@ -194,7 +193,7 @@ describe("exporting the saved day", () => {
     expect(r.code).toBe(0);
     const rows = JSON.parse(r.stdout) as Row[];
     expect(new Set(rows.map((x) => x.date))).toEqual(new Set(["2026-10-15", DATE]));
-    expect(rows.filter((x) => x.date === DATE)).toHaveLength(10);
+    expect(rows.filter((x) => x.date === DATE)).toHaveLength(9);
   });
 });
 
@@ -228,7 +227,7 @@ describe("the standup", () => {
     expect(r.code).toBe(0);
     const [friday = "", today = "", blockers = ""] = r.stdout.trimEnd().split("\n\n");
     expect(friday.split("\n")[0]).toBe("Friday");
-    expect(friday).toContain("- Fix auth token refresh (acme/api)");
+    expect(friday).toContain("- Fix auth token refresh (PR #87) (acme/api)");
     expect(today.split("\n")[0]).toBe("Today");
     expect(blockers).toBe("Blockers\n- Waiting on API keys\n- Staging is down");
   });

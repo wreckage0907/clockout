@@ -1,0 +1,32 @@
+# 0014. One conversation is one piece of work
+
+Status: accepted (2026-12-30)
+
+## Context
+
+Clockout decided what belongs together by branch: blocks were merged on the same project and branch or pull request, and every block was then described on its own. That fitted one session per branch. It doesn't fit how agents are used now:
+
+- An app like T3 Code runs a task as a thread that hands parts of it to subthreads (a review, a test run, a second model). Each is a session of its own, in Claude Code, Codex or opencode, often on another branch or on none. One task became five or more timesheet rows.
+- Threads often share one checkout. Unrelated work then sits on the same branch at the same time, and a branch switch made in one thread shows up in all of them. Merging by branch put different tasks in one row, under one of their names.
+- One session changes branch as it goes (`develop`, then `fix/…`, then a detached `HEAD`), which split it.
+
+Two things name the task better than a branch does. T3 Code's own database says which thread each session belongs to and which thread started it. Claude Code's log links the pull requests a session opened or worked on (`pr-link`).
+
+## Decision
+
+- **A conversation is one piece of work, and one timesheet row**: a thread with all its subthreads, or the session when no app groups it. The branch doesn't matter, either way: one conversation on three branches is one row, and two conversations on one branch are two. In two projects it's a row in each.
+- **A pull request belongs to one conversation**: the first one to link it, else the one that was last on its branch, in that project, when you opened or commented on it. Shared branches (main, develop, …) don't connect anything. A later conversation that touches the same pull request (QA, a release) stays its own.
+- **Someone else's pull request** you reviewed takes in the conversations where you tried it out, as before, except one that opened a pull request of its own.
+- **What the work was is decided once per piece of work**, from all its evidence: kind, task and description are the same for all its blocks, so they add up to one row. The AI is asked once per piece of work, not once per block. A thread's own title goes before its subthreads'.
+- **Time is counted as before.** Grouping changes which row a minute lands in, not whether it counts: only what you typed counts, and between conversations running side by side the one you touched last wins.
+- **T3 Code's database is read under the rules of [ADR 0008](0008-read-agent-sqlite-with-node-sqlite.md)**: read-only, with `node:sqlite`, and only ids, titles and which thread started which; never messages. It isn't a source: it adds no activity and has nothing to set up. It's only opened on a day that has agent sessions. A thread's title names a session that has none.
+- A thread you **fork** yourself is a new piece of work. Only threads an agent started for another count as subthreads.
+- When the database is there but can't be read, each session is its own piece of work, and the day says so.
+
+## Consequences
+
+- A day with many separate small threads has more rows than before, not fewer: they used to disappear into whatever else was on the branch. Merging them is a correction ("merge the two login entries").
+- Two sessions about one task that no app connects are two rows, even on one branch.
+- T3 Code can change its database at any time. Then subthreads show on their own again, with a warning, and nothing else breaks.
+- Another app that groups sessions needs one function: session id → thread.
+- Days you corrected keep their corrections. A day you didn't correct is grouped the new way the next time it's opened, so sending it again can propose changes to entries already sent (ADR 0006 shows them before anything is written).

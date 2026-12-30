@@ -9,6 +9,7 @@ export interface DateRange {
 export type ActivityKind =
   | "prompt" // the user sent a prompt to a coding agent
   | "agent_turn" // a coding agent worked (may run while the user is elsewhere)
+  | "pr_link" // a coding agent's session opened or worked on a pull request
   | "commit"
   | "pr" // the user opened a pull request
   | "review" // the user submitted a pull request review
@@ -37,6 +38,12 @@ export interface Activity {
   branch?: string;
   cwd?: string;
   sessionId?: string;
+  /**
+   * The conversation this session is part of, when an app runs several as one (a T3 Code thread
+   * and its subthreads), and whether an agent started this one.
+   */
+  thread?: string;
+  subthread?: boolean;
   /** Stable references, e.g. "pr:owner/repo#42", "jira:ABC-123", "event:<uid>". */
   refs?: string[];
   attendance?: Attendance;

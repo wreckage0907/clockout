@@ -21,6 +21,8 @@ export interface AgentSession {
   /** "owner/name" when the log names it; otherwise resolved from each event's `cwd`. */
   repo?: string | undefined;
   events: SessionEvent[];
+  /** Pull requests the session opened or worked on ("owner/name#42"), as the log links them. */
+  prs?: { at: Date; pr: string }[];
   /** Lines that weren't valid JSON or didn't match the expected shape. */
   skipped: number;
 }
@@ -103,6 +105,20 @@ export async function* sessionActivities(
   }
   const done = await flush();
   if (done) yield done;
+
+  const linked = new Set<string>();
+  for (const { at, pr } of session.prs ?? []) {
+    if (!inRange(at) || linked.has(pr)) continue;
+    linked.add(pr); // logs repeat a link on every turn; the first says when it came up
+    yield {
+      source,
+      kind: "pr_link",
+      actor: "agent",
+      start: at,
+      sessionId: session.sessionId,
+      refs: [`pr:${pr}`],
+    };
+  }
 }
 
 /**

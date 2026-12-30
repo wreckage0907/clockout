@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { blockSignature, summarizeDay } from "../../src/ai/summarize";
 import type { CompleteRequest, LlmBackend } from "../../src/ai/types";
 import { buildDay } from "../../src/core/blocks";
-import type { Block } from "../../src/core/types";
+import type { Activity, Block } from "../../src/core/types";
 import { FIXTURE_DATE, fixtureActivities, fixtureConfig } from "../helpers/fixture-day";
 
 function backend(reply: (ids: string[]) => { id: string; summary: string }[]) {
@@ -38,6 +38,106 @@ describe("summarizeDay", async () => {
     expect(JSON.stringify(prompts)).not.toContain("refresh tokens expire early"); // a prompt's text
   });
 
+  it("asks once about a piece of work, with the evidence of all its stretches", async () => {
+    const stretch = (id: string, hour: number, evidence: Partial<Activity>): Block => {
+      const start = new Date(Date.UTC(2026, 9, 16, hour));
+      return {
+        id,
+        kind: "work",
+        start,
+        end: new Date(start.getTime() + 3_600_000),
+        project: "acme/api",
+        task: "Development",
+        summary: "Fix login",
+        billable: true,
+        confirmed: true,
+        evidence: [{ source: "x", kind: "prompt", actor: "human", start, ...evidence }],
+      };
+    };
+    const blocks = [
+      stretch("b1", 5, { title: "Fix login" }),
+      { ...stretch("b2", 6, { title: "Release notes" }), summary: "Release notes" },
+      stretch("b3", 7, { title: "Review it", subthread: true }),
+      stretch("b4", 8, { kind: "pr", title: "Limit logins", refs: ["pr:acme/api#7"] }),
+    ];
+    const { b, prompts } = backend((ids) => ids.map((id) => ({ id, summary: `Did ${id}` })));
+    const cache: Record<string, string> = {};
+    const result = await summarizeDay({ ...day, blocks }, b, cache);
+    expect(prompts[0]).toEqual([
+      expect.objectContaining({
+        id: "b1",
+        sessions: ["Fix login", "Review it"],
+        openedPrs: ["#7 Limit logins"],
+      }),
+      expect.objectContaining({ id: "b2", sessions: ["Release notes"] }),
+    ]);
+    const all = { b1: "Did b1", b2: "Did b2", b3: "Did b1", b4: "Did b1" };
+    expect(Object.fromEntries(result)).toEqual(all);
+    // The second time it's all remembered, for every stretch.
+    const again = await summarizeDay({ ...day, blocks }, b, cache);
+    expect(Object.fromEntries(again)).toEqual(all);
+    expect(prompts).toHaveLength(1);
+  });
+
+  it("says what you did on GitHub, and ignores an answer about something it wasn't asked", async () => {
+    const start = new Date("2026-10-16T05:00:00Z");
+    const on = (kind: Activity["kind"], ref: string, title?: string): Activity => ({
+      source: "github",
+      kind,
+      actor: "human",
+      start,
+      refs: [ref],
+      ...(title ? { title } : {}),
+    });
+    const block = (id: string, kind: Block["kind"], evidence: Activity[]): Block => ({
+      id,
+      kind,
+      start,
+      end: new Date("2026-10-16T06:00:00Z"),
+      project: "acme/api",
+      task: kind,
+      summary: id,
+      billable: true,
+      confirmed: true,
+      evidence,
+    });
+    const blocks = [
+      block("b1", "work", [
+        on("pr", "pr:acme/api#7"),
+        on("issue", "issue:acme/api#90", "Users log out"),
+        on("comment", "issue:acme/api#91", "Slow start"),
+        on("comment", "issue:acme/api#92"),
+      ]),
+      block("b2", "review", [
+        on("review", "pr:acme/api#8", "Limit logins"),
+        on("review_comment", "pr:acme/api#9"),
+      ]),
+    ];
+    const { b, prompts } = backend((ids) =>
+      [...ids, "b7"].map((id) => ({ id, summary: `Did ${id}` })),
+    );
+    const result = await summarizeDay({ ...day, blocks }, b, {});
+    const shared = { project: "acme/api", sessions: [], branches: [] };
+    expect(prompts[0]).toEqual([
+      {
+        ...shared,
+        id: "b1",
+        kind: "work",
+        openedPrs: ["#7"],
+        reviewedPrs: [],
+        discussed: ["opened Users log out", "commented on Slow start", "commented on"],
+      },
+      {
+        ...shared,
+        id: "b2",
+        kind: "review",
+        openedPrs: [],
+        reviewedPrs: ["#8 Limit logins", "#9"],
+      },
+    ]);
+    expect([...result.keys()]).toEqual(["b1", "b2"]);
+  });
+
   it("never offers a shared branch as evidence, and doesn't ask when there's nothing else", async () => {
     const on = (branch: string, title?: string): Block => ({
       id: `${branch}-${title ?? ""}`,
@@ -46,7 +146,7 @@ describe("summarizeDay", async () => {
       end: new Date("2026-10-16T06:00:00Z"),
       project: "acme/api",
       task: "Development",
-      summary: "Work on acme/api",
+      summary: `${branch} ${title ?? ""}`,
       billable: true,
       confirmed: true,
       evidence: [

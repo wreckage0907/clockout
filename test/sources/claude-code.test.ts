@@ -1,4 +1,4 @@
-import { chmod, cp, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -91,7 +91,9 @@ describe("isHumanPrompt", () => {
   it.each([
     ["typed text", "Fix the bug", true],
     ["text parts", [{ type: "text", text: "hi" }], true],
+    ["text beside something else", [{ type: "image" }, { type: "text", text: "hi" }], true],
     ["tool results", [{ type: "tool_result", content: "ok" }], false],
+    ["parts it doesn't know", [null, "text"], false],
     ["local command output", "<local-command-stdout>done</local-command-stdout>", false],
     ["missing content", undefined, false],
   ])("%s", (_, content, expected) => expect(isHumanPrompt(content)).toBe(expected));
@@ -147,9 +149,14 @@ describe("isHumanPrompt", () => {
         user("05:20", { origin: { kind: "peer" } }),
         user("05:30", { isCompactSummary: true }),
         user("05:40", {}), // older logs don't say who sent it
+        user("05:50", { isSidechain: true }), // what an agent asked its subagent
+        user("05:55", { isMeta: true }),
+        user("05:58", { promptSource: "system" }),
+        user("05:59", { timestamp: "yesterday" }),
       ].join("\n"),
     );
-    const { events } = await readSession(file);
+    const { events, skipped } = await readSession(file);
+    expect(skipped).toBe(1); // the time it couldn't read
     expect(events.map((e) => e.at.toISOString().slice(11, 16))).toEqual(["05:00", "05:40"]);
   });
 
@@ -183,6 +190,43 @@ describe("isHumanPrompt", () => {
     );
     const { events } = await readSession(file);
     expect(events.map((e) => e.at.toISOString().slice(11, 16))).toEqual(["05:07", "05:08"]);
+  });
+
+  it("reports each pull request the session linked, once a day, from when it first came up", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clockout-claude-"));
+    await mkdir(join(dir, "projects", "p"), { recursive: true });
+    const link = (timestamp: string, prNumber?: number, prRepository = "acme/api") =>
+      JSON.stringify({ type: "pr-link", sessionId: "s", prNumber, prRepository, timestamp });
+    await writeFile(
+      join(dir, "projects", "p", "s.jsonl"),
+      [
+        JSON.stringify({
+          type: "user",
+          sessionId: "s",
+          timestamp: "2026-10-15T05:00:00Z",
+          message: { content: "hi" },
+        }),
+        link("2026-10-15T05:00:00Z", 7), // the day before
+        link("2026-10-16T05:10:00Z", 7),
+        link("2026-10-16T05:20:00Z", 7),
+        link("2026-10-16T05:30:00Z", 7, "acme/web"),
+        link("2026-10-16T05:40:00Z"), // no number
+        link("2026-10-16T05:50:00Z", 8, ""),
+        link("2026-10-17T05:00:00Z", 9), // the day after
+      ].join("\n"),
+    );
+    const out: Activity[] = [];
+    for await (const a of claudeCode.collect(
+      dayRange("2026-10-16", "Asia/Kolkata"),
+      { type: "claude-code" },
+      { ...ctx, env: { CLAUDE_CONFIG_DIR: dir } },
+    ))
+      out.push(a);
+    const base = { source: "claude-code", kind: "pr_link", actor: "agent", sessionId: "s" };
+    expect(out).toEqual([
+      { ...base, start: new Date("2026-10-16T05:10:00Z"), refs: ["pr:acme/api#7"] },
+      { ...base, start: new Date("2026-10-16T05:30:00Z"), refs: ["pr:acme/web#7"] },
+    ]);
   });
 
   it("takes the name you or your app gave a session over Claude Code's own", async () => {

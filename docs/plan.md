@@ -224,6 +224,7 @@ Tick items as they land. Each day ends with `pnpm check` passing.
 
 - [x] Session names from `custom-title` (`/rename`, T3 Code), so those sessions aren't described by their branch; shared branches never reach a description
 - [x] Messages T3 Code sends in your place (delegated tasks, their results, watched pull requests) don't count as your time
+- [x] One row per task ([ADR 0014](adr/0014-one-conversation-is-one-piece-of-work.md)): a thread, its subthreads and its pull requests together; two threads on one branch apart
 
 ## After release
 

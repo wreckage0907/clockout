@@ -1,10 +1,13 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openDay } from "../../src/collect";
+import type { Activity } from "../../src/core/types";
+import type { Source } from "../../src/sources/types";
 import { DayStore } from "../../src/store/json-store";
 import { FIXTURE_DATE, fixtureConfig } from "../helpers/fixture-day";
+import { plantT3 } from "../helpers/t3-db";
 
 const claudeDir = new URL("../fixtures/claude", import.meta.url).pathname;
 const config = fixtureConfig({ sources: [{ type: "claude-code" }] });
@@ -43,6 +46,68 @@ describe("openDay", () => {
     const again = await openDay(FIXTURE_DATE, config, s, { ctx: gone, refresh: true });
     const projects = (d: typeof first) => d.stored.day.blocks.map((b) => b.project);
     expect(projects(again)).toEqual(projects(first));
+  });
+
+  it("knows which sessions T3 Code runs as one thread, and names the ones without a title", async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), "clockout-t3-"));
+    await plantT3(join(homeDir, ".t3"), [
+      { id: "T", title: "Ship 2.4", sessions: ["named"] },
+      { id: "S", title: "Check the changelog", sessions: ["untitled"], parent: "T" },
+    ]);
+    const prompt = (sessionId: string | undefined, title?: string): Activity => ({
+      source: "claude-code",
+      kind: "prompt",
+      actor: "human",
+      start: new Date("2026-10-16T05:00:00Z"),
+      ...(sessionId ? { sessionId } : {}),
+      ...(title ? { title } : {}),
+    });
+    const found = [
+      prompt("named", "Own title"),
+      prompt("untitled"),
+      prompt("alone"),
+      prompt(undefined),
+    ];
+    const fake: Source = {
+      id: "claude-code",
+      name: "fake",
+      detect: async () => null,
+      async *collect() {
+        yield* found;
+      },
+    };
+    const only = fixtureConfig({ sources: [{ type: "claude-code" }] });
+    const { stored, warnings } = await openDay(FIXTURE_DATE, only, await store(), {
+      ctx: { homeDir, env: {} },
+      sources: () => fake,
+    });
+    expect(warnings).toEqual([]);
+    expect(stored.activities).toEqual([
+      { ...found[0], thread: "T" },
+      { ...found[1], thread: "T", subthread: true, title: "Check the changelog" },
+      found[2],
+      found[3],
+    ]);
+  });
+
+  it("warns, and logs why, when T3 Code's threads can't be read", async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), "clockout-t3-"));
+    await mkdir(join(homeDir, ".t3", "userdata"), { recursive: true });
+    await writeFile(join(homeDir, ".t3/userdata/statev2.sqlite"), "not a database ".repeat(99));
+    const logged: string[] = [];
+    const { stored, warnings } = await openDay(FIXTURE_DATE, config, await store(), {
+      ctx: { ...ctx(claudeDir), homeDir },
+      log: (where) => logged.push(where),
+    });
+    expect(warnings.filter((w) => w.startsWith("T3 Code: couldn't read"))).toHaveLength(1);
+    expect(logged).toContain("T3 Code threads");
+    expect(stored.day.blocks.length).toBeGreaterThan(0);
+
+    // A day without agent sessions has no use for them, so it doesn't look.
+    const quiet = await openDay("2026-10-10", config, await store(), {
+      ctx: { ...ctx(claudeDir), homeDir },
+    });
+    expect(quiet.warnings.filter((w) => w.startsWith("T3 Code"))).toEqual([]);
   });
 
   it("drops a source's evidence once you turn it off", async () => {
