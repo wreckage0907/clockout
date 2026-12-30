@@ -3,6 +3,7 @@ import { ignoredBy, resolveProject, ruleTask } from "./projects";
 import { heuristicSummary } from "./summarize";
 import { atLocalTime, dayRange, formatDuration, localTime, MINUTE, minutesBetween } from "./time";
 import type { Activity, Block, Day, Gap, Question } from "./types";
+import { conversationOf, isReview, piecesOfWork } from "./work";
 
 /** Reading the agent's reply, or the time after a review comment, before the next action. */
 const TAIL = 5 * MINUTE;
@@ -23,7 +24,8 @@ const LONG_EVENT = 10 * 60 * MINUTE;
 const BUSY_IN_MEETING = 2;
 
 interface Span {
-  key: string;
+  /** The piece of work it's part of; one piece can have several spans a day. */
+  work: string;
   project: string;
   start: number;
   end: number;
@@ -102,12 +104,16 @@ export function buildDay(date: string, activities: readonly Activity[], config: 
     ...doubleBooked.map((d) => d.m),
   ];
 
-  // Work: your actions → spans per project/branch → non-overlapping pieces
+  // Work: your actions → spans per piece of work → non-overlapping pieces
   const human = acts
     .filter((a) => a.actor === "human" && a.kind !== "meeting")
     .sort((a, b) => a.start.getTime() - b.start.getTime());
   const turns = acts.filter((a) => a.kind === "agent_turn");
-  const spans = buildSpans(human, turns, idle, threads(human, turns));
+  const works = piecesOfWork(
+    human,
+    acts.filter((a) => a.actor === "agent"),
+  );
+  const spans = buildSpans(human, turns, idle, works);
   let pieces = foldSlivers(resolveOverlaps(spans));
 
   // Accepted meetings win over work; note when you were busy during one.
@@ -123,6 +129,11 @@ export function buildDay(date: string, activities: readonly Activity[], config: 
     }
     pieces = pieces.flatMap((p) => subtract(p, ms, me));
   }
+  // A reply can run past midnight, and the reading before a review start before it. Cut last, so
+  // what's left of a piece isn't taken for a sliver.
+  pieces = pieces
+    .map((p) => ({ ...p, start: Math.max(p.start, from), end: Math.min(p.end, to) }))
+    .filter((p) => p.end > p.start);
 
   for (const m of unsure) {
     const overlapping = pieces.find(
@@ -158,38 +169,37 @@ export function buildDay(date: string, activities: readonly Activity[], config: 
     }
   }
 
-  // Blocks
+  // Blocks. What the work was is said once for the whole piece of work, from all its evidence,
+  // so its stretches of time make one timesheet row.
   const blocks: Block[] = [];
-  for (const p of pieces) {
-    const evidence = [
-      ...p.span.events.filter((e) => e.start.getTime() >= p.start && e.start.getTime() < p.end),
-      ...turns.filter(
-        (t) =>
-          t.project === p.span.project && t.start.getTime() >= p.start && t.start.getTime() < p.end,
-      ),
-    ];
-    if (evidence.length === 0) evidence.push(...p.span.events.slice(0, 1));
+  const byWork = new Map<string, Piece[]>();
+  for (const p of pieces) byWork.set(p.span.work, [...(byWork.get(p.span.work) ?? []), p]);
+  for (const own of byWork.values()) {
+    const evidence = evidenceByPiece(own, spans, turns);
+    const all = [...evidence.values()].flat();
     // Someone else's PR: its comments and verdict, and trying it out on its branch.
-    const reviewing = evidence.some(isReview) && !evidence.some((e) => e.kind === "pr");
-    const kind = reviewing ? "review" : "work";
-    blocks.push(
-      finish(
-        {
-          kind,
-          start: new Date(Math.max(p.start, from)),
-          end: new Date(Math.min(p.end, to)),
-          project: p.span.project,
-          task:
-            kind === "review"
-              ? config.tasks.review
-              : (ruleTask(evidence[0] as Activity, config.projects) ?? config.tasks.work),
-          billable: true,
-          confirmed: true,
-          evidence,
-        },
-        p.span.key,
-      ),
-    );
+    const kind = all.some(isReview) && !all.some((e) => e.kind === "pr") ? "review" : "work";
+    const { project } = (own[0] as Piece).span;
+    const task =
+      kind === "review"
+        ? config.tasks.review
+        : (ruleTask(all[0] as Activity, config.projects) ?? config.tasks.work);
+    const summary = heuristicSummary({ kind, evidence: all, project });
+    for (const [p, found] of evidence) {
+      blocks.push({
+        id: "",
+        work: p.span.work,
+        kind,
+        start: new Date(p.start),
+        end: new Date(p.end),
+        project,
+        task,
+        summary,
+        billable: true,
+        confirmed: true,
+        evidence: found,
+      });
+    }
   }
   for (const m of [...attended, ...unsure]) {
     blocks.push(
@@ -251,53 +261,34 @@ export function buildDay(date: string, activities: readonly Activity[], config: 
   };
 }
 
-function isReview(a: Activity): boolean {
-  return a.kind === "review" || a.kind === "review_comment";
-}
-
-/** The PR a branch was fetched into by number: "pr-2305", "pr/2305", "pull/2305/head". */
-function prOfBranch(branch: string): string | undefined {
-  return /(?:^|\/)(?:pr|pull)[-_/]?(\d+)(?:\/head)?$/i.exec(branch)?.[1];
-}
-
-/** PR numbers a session title names: "Verify PR 2305 locally", "Review #2305". */
-function prsInTitle(title: string): string[] {
-  return [...title.matchAll(/(?:\bPR\s*#?|\bpull(?:\s+request)?\s*[#/]?|#)(\d+)\b/gi)].map(
-    (m) => m[1] as string,
-  );
-}
-
 /**
- * Which line of work each action belongs to. A PR you reviewed is one, including a session
- * where you tried it out: one that ran on its branch (under its own name, or fetched as
- * "pr-2305") or whose title names it. Otherwise the branch, or the PR or issue.
+ * What each stretch of a piece of work is made of: your actions, and the agents' turns in its
+ * conversation then. An action whose moment went to something else (a sliver, a meeting) stays
+ * with the nearest stretch, so a pull request opened just then is still named.
  */
-function threads(human: Activity[], turns: Activity[]): Map<Activity, string> {
-  const reviewed = human.filter(isReview).flatMap((a) => {
-    const ref = a.refs?.find((r) => r.startsWith("pr:"));
-    return ref ? [{ project: a.project, ref, branch: a.branch, n: ref.split("#").pop() }] : [];
-  });
-  const triedOut = (a: Activity) =>
-    reviewed.find(
-      (r) =>
-        r.project === a.project &&
-        ((a.branch && (r.branch === a.branch || r.n === prOfBranch(a.branch))) ||
-          (a.title && r.n && prsInTitle(a.title).includes(r.n))),
-    )?.ref;
-  const bySession = new Map<string, string>();
-  for (const a of [...human, ...turns]) {
-    const ref = a.sessionId && !isReview(a) ? triedOut(a) : undefined;
-    if (a.sessionId && ref) bySession.set(a.sessionId, ref);
+function evidenceByPiece(
+  pieces: Piece[],
+  spans: Span[],
+  turns: Activity[],
+): Map<Piece, Activity[]> {
+  const { work, project } = (pieces[0] as Piece).span;
+  const events = spans.filter((s) => s.work === work).flatMap((s) => s.events);
+  const conversations = new Set(events.map(conversationOf));
+  const during = (p: Piece, a: Activity) =>
+    a.start.getTime() >= p.start && a.start.getTime() < p.end;
+  const distance = (p: Piece, a: Activity) =>
+    Math.max(p.start - a.start.getTime(), a.start.getTime() - p.end, 0);
+  const out = new Map<Piece, Activity[]>(pieces.map((p) => [p, []]));
+  for (const e of events) {
+    const nearest = pieces.reduce((best, p) => (distance(p, e) < distance(best, e) ? p : best));
+    out.get(nearest)?.push(e);
   }
-  const out = new Map<Activity, string>();
-  for (const a of human) {
-    const ref = a.refs?.find((r) => r.startsWith("pr:") || r.startsWith("issue:"));
-    if (isReview(a) && ref) {
-      out.set(a, ref);
-      continue;
-    }
-    const pr = (a.sessionId ? bySession.get(a.sessionId) : undefined) ?? triedOut(a);
-    out.set(a, pr ?? a.branch ?? ref ?? "");
+  for (const [p, found] of out) {
+    found.push(
+      ...turns.filter(
+        (t) => t.project === project && conversations.has(conversationOf(t)) && during(p, t),
+      ),
+    );
   }
   return out;
 }
@@ -311,7 +302,7 @@ function buildSpans(
   human: Activity[],
   turns: Activity[],
   idle: number,
-  thread: Map<Activity, string>,
+  works: Map<Activity, string>,
 ): Span[] {
   const byKey = new Map<string, Span[]>();
   for (const h of human) {
@@ -319,7 +310,7 @@ function buildSpans(
     let end = t + TAIL;
     if (h.kind === "prompt" && h.sessionId) {
       const reply = turns.find((x) => x.sessionId === h.sessionId && x.start.getTime() >= t);
-      if (reply?.end) end = Math.max(end, reply.end.getTime() + TAIL);
+      if (reply?.end && !reply.unprompted) end = Math.max(end, reply.end.getTime() + TAIL);
     }
     end = Math.min(end, t + idle);
     const project = h.project ?? "Unsorted";
@@ -327,14 +318,14 @@ function buildSpans(
       const open = [...byKey.values()]
         .flat()
         .filter((s) => s.project === project && t - s.end <= idle)
-        .sort((a, b) => b.end - a.end)[0];
+        .sort((a, b) => lastTouched(b) - lastTouched(a))[0];
       if (open) {
         open.end = Math.max(open.end, end);
         open.events.push(h);
         continue;
       }
     }
-    const key = `${project}|${thread.get(h) ?? ""}`;
+    const key = `${project}|${works.get(h) ?? ""}`;
     const list = byKey.get(key) ?? [];
     const last = list.at(-1);
     if (last && t - last.end <= idle) {
@@ -342,11 +333,15 @@ function buildSpans(
       last.events.push(h);
     } else {
       const start = isReview(h) ? t - Math.min(REVIEW_READ, idle) : t;
-      list.push({ key: `${key}@${t}`, project, start, end, events: [h] });
+      list.push({ work: key, project, start, end, events: [h] });
     }
     byKey.set(key, list);
   }
   return [...byKey.values()].flat();
+}
+
+function lastTouched(s: Span): number {
+  return (s.events.at(-1) as Activity).start.getTime();
 }
 
 /** Where spans overlap, time goes to whichever you touched most recently. */

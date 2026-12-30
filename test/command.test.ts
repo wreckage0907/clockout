@@ -100,7 +100,8 @@ setInterval(() => {}, 1000);`);
   it("stops what the program started too when it times out", async () => {
     if (process.platform === "win32") return; // no process groups there
     const { prog, pidFile } = await withChild();
-    await expect(runCommand([prog], {}, { timeoutMs: 1000 })).rejects.toThrow(
+    // Long enough for the program to start its child on a busy machine.
+    await expect(runCommand([prog], {}, { timeoutMs: 5000 })).rejects.toThrow(
       /so Clockout stopped it/,
     );
     const child = Number(await readFile(pidFile, "utf8"));

@@ -4,8 +4,10 @@ The full reference, with every rule and its reason, is the [spec](spec.md#8-how-
 
 ## Evidence becomes time blocks
 
-Each source emits timestamped activity. Clockout resolves its project, joins nearby work on
-the same project and branch or pull request, and splits blocks at the configured idle cutoff.
+Each source emits timestamped activity. Clockout resolves its project, joins what
+belongs to one conversation (a thread, the subthreads it started and the pull requests that came
+out of it, whatever branch they were on), and splits blocks at the configured idle cutoff. Two
+threads stay two entries, even on the same branch ([ADR 0014](adr/0014-one-conversation-is-one-piece-of-work.md)).
 A prompt counts until the agent's reply is read; an agent running unattended for an hour does
 not become an hour of your time. Accepted meetings take their time from overlapping work;
 tentative and unanswered meetings stay as questions.

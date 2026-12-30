@@ -4,10 +4,12 @@ import { z } from "zod";
 import {
   type AgentSession,
   changedSince,
+  contentText,
   jsonLines,
   parseTime,
   requireFolder,
   type SessionEvent,
+  sentForYou,
   sessionActivities,
 } from "../agent-session";
 import { repoForDir } from "../git-remote";
@@ -35,6 +37,9 @@ const line = z.object({
   /** "typed"/"keyboard" for you, "system" for one Claude Code sent itself. */
   promptSource: z.string().optional(),
   aiTitle: z.string().optional(),
+  customTitle: z.string().optional(),
+  prNumber: z.number().optional(),
+  prRepository: z.string().optional(),
   message: z.object({ content: z.unknown() }).optional(),
 });
 type Line = z.infer<typeof line>;
@@ -85,7 +90,9 @@ async function* sessionFiles(
 
 export async function readSession(file: string): Promise<AgentSession> {
   const events: SessionEvent[] = [];
-  let title: string | undefined;
+  const prs: NonNullable<AgentSession["prs"]> = [];
+  let aiTitle: string | undefined;
+  let customTitle: string | undefined;
   let sessionId = "";
   let skipped = 0;
   for await (const raw of jsonLines(file)) {
@@ -97,7 +104,11 @@ export async function readSession(file: string): Promise<AgentSession> {
     const parsed: Line = result.data;
     sessionId ||= parsed.sessionId ?? "";
     if (parsed.type === "ai-title" && parsed.aiTitle) {
-      title = parsed.aiTitle; // titles are refined during a session; the last one wins
+      aiTitle = parsed.aiTitle; // titles are refined during a session; the last one wins
+      continue;
+    }
+    if (parsed.type === "custom-title") {
+      customTitle = parsed.customTitle;
       continue;
     }
     if (parsed.isSidechain || parsed.isMeta || !parsed.timestamp) continue;
@@ -106,28 +117,37 @@ export async function readSession(file: string): Promise<AgentSession> {
       skipped++;
       continue;
     }
-    const kind =
-      parsed.type === "user" && fromYou(parsed) && isHumanPrompt(parsed.message?.content)
-        ? "prompt"
-        : parsed.type === "assistant"
-          ? "agent"
-          : null;
+    if (parsed.type === "pr-link") {
+      if (parsed.prRepository && parsed.prNumber)
+        prs.push({ at, pr: `${parsed.prRepository}#${parsed.prNumber}` });
+      continue;
+    }
+    const kind = eventKind(parsed);
     if (kind) events.push({ at, kind, cwd: parsed.cwd, branch: parsed.gitBranch });
   }
-  return { sessionId, title, events, skipped };
+  // A name you gave it (/rename), or the app running Claude Code did, over Claude Code's own.
+  return { sessionId, title: customTitle || aiTitle, events, prs, skipped };
+}
+
+function eventKind(l: Line): SessionEvent["kind"] | null {
+  if (l.type === "assistant") return "agent";
+  // A compaction summary is logged as a message in the middle of a turn.
+  if (l.type !== "user" || l.isCompactSummary || !isHumanPrompt(l.message?.content)) return null;
+  return fromYou(l) ? "prompt" : "sent";
+}
+
+/**
+ * A message you sent, not one Claude Code or the app running it wrote in your place: a background
+ * task finishing, a message from another session. The log says so for what you type in the
+ * terminal; when it doesn't say, the words do.
+ */
+function fromYou(l: Line): boolean {
+  if (l.promptSource === "system") return false;
+  if (l.origin?.kind) return l.origin.kind === "human";
+  return !sentForYou(contentText(l.message?.content));
 }
 
 /** A typed prompt, as opposed to a tool result or local command output that Claude Code logs as `user`. */
-/**
- * A user message you sent, not one Claude Code wrote in your place: a compaction summary, a
- * background task finishing, a message from another session. Older logs don't say, so they count.
- */
-function fromYou(l: Line): boolean {
-  if (l.isCompactSummary) return false;
-  if (l.origin?.kind && l.origin.kind !== "human") return false;
-  return l.promptSource !== "system";
-}
-
 export function isHumanPrompt(content: unknown): boolean {
   if (typeof content === "string") return !content.startsWith("<local-command-");
   if (!Array.isArray(content)) return false;

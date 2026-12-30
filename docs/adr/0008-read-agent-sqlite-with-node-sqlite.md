@@ -1,6 +1,6 @@
 # 0008. Read agents' SQLite with node:sqlite
 
-Status: accepted (2026-10-22)
+Status: accepted (2026-10-22). [0014](0014-one-conversation-is-one-piece-of-work.md) adds one thing to what is read: how an opencode message starts, to tell what T3 Code sent from what you typed.
 
 ## Context
 

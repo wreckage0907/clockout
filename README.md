@@ -106,7 +106,8 @@ becomes `node dist/cli.js` when you run it from a clone.
       <b>Counts your time, not agent runtime</b>
       <br><br>
       Blocks grow from prompts, pull requests, reviews and meetings. Short pauses are bridged,
-      overlapping sessions resolve to the one you touched last, and calendar time wins.
+      a thread with its subthreads and pull requests is one entry, overlapping sessions resolve
+      to the one you touched last, and calendar time wins.
     </samp></td>
   </tr>
   <tr>

@@ -5,10 +5,12 @@ import { tildify } from "../../config/paths";
 import {
   type AgentSession,
   changedSince,
+  contentText,
   jsonLines,
   parseTime,
   requireFolder,
   type SessionEvent,
+  sentForYou,
   sessionActivities,
 } from "../agent-session";
 import { parseRemote, repoForDir } from "../git-remote";
@@ -34,7 +36,8 @@ const line = z.object({
       cwd: z.string().optional(),
       source: z.unknown().optional(),
       thread_source: z.string().optional(),
-      item: z.object({ type: z.string() }).optional(),
+      message: z.unknown().optional(),
+      item: z.object({ type: z.string(), content: z.unknown().optional() }).optional(),
       git: z
         .object({ branch: z.string().optional(), repository_url: z.string().optional() })
         .optional(),
@@ -140,13 +143,18 @@ type Payload = NonNullable<z.infer<typeof line>["payload"]>;
  */
 function eventKind(type: string, payload: Payload | undefined): SessionEvent["kind"] | null {
   if (type === "event_msg") {
-    if (payload?.type === "user_message") return "prompt";
-    if (payload?.type === "item_completed" && payload.item?.type === "UserMessage") return "prompt";
+    if (payload?.type === "user_message") return messageKind(payload.message);
+    if (payload?.type === "item_completed" && payload.item?.type === "UserMessage")
+      return messageKind(payload.item.content);
     return null;
   }
   if (type !== "response_item") return null;
   if (payload?.type === "message" && payload.role !== "assistant") return null;
   return "agent";
+}
+
+function messageKind(content: unknown): "prompt" | "sent" {
+  return sentForYou(contentText(content)) ? "sent" : "prompt";
 }
 
 /** Reviews and helpers Codex starts on its own; their time is already in the parent session. */
