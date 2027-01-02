@@ -3,7 +3,7 @@ import { ASK_GAP_MINUTES, computeGaps, gapQuestionText } from "./blocks";
 import { BREAK_PROJECT } from "./projects";
 import { cleanText } from "./text";
 import { addDays, atLocalTime, formatDuration, localTime, MINUTE, minutesBetween } from "./time";
-import { blockMinutes } from "./timesheet";
+import { blockMinutes, rowKey } from "./timesheet";
 import type { Block, Day, EditOp, Question } from "./types";
 
 const MIN_LEFTOVER = 5 * MINUTE;
@@ -20,13 +20,9 @@ export interface EditResult {
 }
 
 /**
- * Applies edits all-or-nothing. The block you just edited wins overlaps with other confirmed
- * blocks (they're trimmed or split); unconfirmed meetings are left alone. Gaps and questions are
- * recalculated afterwards. Pure.
- */
-/**
  * Edits that add `minutes` of work for `project` without asking for a clock time: in the first
- * untracked stretch long enough, otherwise right after the last thing you did.
+ * untracked stretch long enough, otherwise right after the last thing you did, otherwise (too
+ * close to midnight) in the latest free stretch before that. Empty when the day has no room.
  */
 export function placeTimeOps(
   day: Day,
@@ -35,22 +31,49 @@ export function placeTimeOps(
   summary: string,
 ): EditOp[] {
   const tz = day.timezone;
-  const gap = day.gaps.find((g) => minutesBetween(g.start, g.end) >= minutes);
-  const last = [...day.blocks].sort((a, b) => b.end.getTime() - a.end.getTime())[0];
-  const start = gap?.start ?? last?.end ?? atLocalTime(day.date, "09:00", tz);
-  const endsAt = new Date(start.getTime() + minutes * MINUTE);
-  const midnight = atLocalTime(addDays(day.date, 1), "00:00", tz);
+  const start = freeStart(day, minutes * MINUTE);
+  if (start === undefined) return [];
+  const end = start + minutes * MINUTE;
+  const midnight = atLocalTime(addDays(day.date, 1), "00:00", tz).getTime();
   return [
     {
       op: "add",
-      start: localTime(start, tz),
-      end: endsAt >= midnight ? "24:00" : localTime(endsAt, tz),
+      start: localTime(new Date(start), tz),
+      end: end === midnight ? "24:00" : localTime(new Date(end), tz),
       project,
       summary: summary || `Work on ${project}`,
     },
   ];
 }
 
+/** Where `length` ms fit without overlapping anything; on whole minutes, like edits. */
+function freeStart(day: Day, length: number): number | undefined {
+  const tz = day.timezone;
+  const up = (t: number) => Math.ceil(t / MINUTE) * MINUTE;
+  const down = (t: number) => Math.floor(t / MINUTE) * MINUTE;
+  const gap = day.gaps.find((g) => down(g.end.getTime()) - up(g.start.getTime()) >= length);
+  if (gap) return up(gap.start.getTime());
+
+  const midnight = atLocalTime(addDays(day.date, 1), "00:00", tz).getTime();
+  const lastEnd = Math.max(...day.blocks.map((b) => b.end.getTime()));
+  const after = day.blocks.length ? up(lastEnd) : atLocalTime(day.date, "09:00", tz).getTime();
+  if (after + length <= midnight) return after;
+
+  let cursor = atLocalTime(day.date, "00:00", tz).getTime();
+  let latest: number | undefined;
+  const busy = day.blocks.map((b) => [b.start.getTime(), b.end.getTime()] as const);
+  for (const [start, end] of [...busy.sort((a, b) => a[0] - b[0]), [midnight, midnight] as const]) {
+    if (down(start) - cursor >= length) latest = down(start) - length;
+    cursor = Math.max(cursor, up(end));
+  }
+  return latest;
+}
+
+/**
+ * Applies edits all-or-nothing. The block you just edited wins overlaps with other confirmed
+ * blocks (they're trimmed or split); unconfirmed meetings are left alone. Gaps and questions are
+ * recalculated afterwards. Pure.
+ */
 export function applyEdits(day: Day, given: readonly EditOp[], config: Config): EditResult {
   const ops = given.map(cleanOp);
   const tz = day.timezone;
@@ -82,27 +105,42 @@ export function applyEdits(day: Day, given: readonly EditOp[], config: Config): 
   const kindFor = (task: string | undefined): Block["kind"] =>
     task === config.tasks.meeting ? "meeting" : task === config.tasks.review ? "review" : "work";
 
-  /** Trim or split confirmed blocks that overlap `winner`. */
+  /**
+   * Trim or split confirmed blocks that overlap `winner`. A length you set isn't changed by
+   * that: the first piece left keeps it and the other counts zero, as in `setRowMinutesOps`.
+   */
   const claim = (winner: Block) => {
     if (!winner.confirmed) return;
     const [ws, we] = [winner.start.getTime(), winner.end.getTime()];
     const out: Block[] = [];
+    const covered: Block[] = [];
     for (const b of blocks) {
       const [bs, be] = [b.start.getTime(), b.end.getTime()];
       if (b === winner || !b.confirmed || be <= ws || bs >= we) {
         out.push(b);
         continue;
       }
-      if (bs < ws) out.push({ ...b, end: winner.start });
-      if (be > we) {
-        const after: Block = { ...b, id: bs < ws ? newId() : b.id, start: winner.end };
-        // A length you set counts once: it stays with the first piece.
-        if (bs < ws) delete after.minutes;
-        out.push(after);
+      const pieces: Block[] = [];
+      if (bs < ws) pieces.push({ ...b, end: winner.start });
+      if (be > we) pieces.push({ ...b, id: bs < ws ? newId() : b.id, start: winner.end });
+      // Leftovers this short would bill a full rounding step for almost nothing.
+      const left = pieces.filter((p) => p.end.getTime() - p.start.getTime() >= MIN_LEFTOVER);
+      const [first, second] = left;
+      if (first && second) {
+        first.evidence = b.evidence.filter((e) => e.start < winner.start);
+        second.evidence = b.evidence.filter((e) => e.start >= winner.start);
+        if (b.minutes !== undefined) second.minutes = 0;
       }
+      if (!first) covered.push(b);
+      out.push(...left);
     }
-    // Leftovers this short would bill a full rounding step for almost nothing.
-    blocks = out.filter((b) => b.end.getTime() - b.start.getTime() >= MIN_LEFTOVER);
+    blocks = out;
+    // A row's length is carried by one of its blocks; with that one gone, the next carries it.
+    for (const b of covered) {
+      if (!b.minutes) continue;
+      const next = blocks.find((x) => x !== winner && x.confirmed && rowKey(x) === rowKey(b));
+      if (next) next.minutes = blockMinutes(next) + b.minutes;
+    }
   };
 
   const validRange = (start: Date, end: Date) => {

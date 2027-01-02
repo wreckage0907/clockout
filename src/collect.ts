@@ -214,7 +214,16 @@ function replayEdits(
 function sameBlocks(a: Day, b: Day): boolean {
   const key = (d: Day) =>
     JSON.stringify(
-      d.blocks.map((x) => [x.id, x.start, x.end, x.project, x.task, x.summary, x.confirmed]),
+      d.blocks.map((x) => [
+        x.id,
+        x.start,
+        x.end,
+        x.project,
+        x.task,
+        x.summary,
+        x.confirmed,
+        x.minutes,
+      ]),
     );
   return key(a) === key(b);
 }

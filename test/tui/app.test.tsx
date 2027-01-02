@@ -402,6 +402,22 @@ describe("day view", () => {
     expect(ui.lastFrame()).toContain("enter uses it");
   });
 
+  it("says so when the day has no room for the time, instead of adding less", async () => {
+    const b = fixtureDay.blocks.find((x) => x.kind === "work");
+    if (!b) throw new Error("fixture day changed");
+    const at = (t: string) => new Date(`${FIXTURE_DATE}T${t}:00+05:30`);
+    const full = { ...b, start: at("00:10"), end: at("23:50") };
+    const { ui, calls } = await openAddTime({
+      day: { ...fixtureDay, blocks: [full], gaps: [], questions: [] },
+    });
+    ui.stdin.write("Pairing");
+    await tick();
+    ui.stdin.write("\r");
+    await until(ui.lastFrame, "no free stretch of 1h");
+    expect(ui.lastFrame()).toContain("no free stretch of 1h");
+    expect(calls.commits).toEqual([]);
+  });
+
   it("offers projects from other days and from the ERP, after the day's own", async () => {
     const { ui } = await openAddTime({
       more: { recent: ["Acme Website", "acme/api"], erp: ["Acme Internal", "Acme Website"] },
