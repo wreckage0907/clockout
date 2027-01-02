@@ -220,6 +220,11 @@ Tick items as they land. Each day ends with `pnpm check` passing.
 - [x] Repo public
 - [ ] Final #NoHandsChallenge post
 
+## Hours you can trust (2027-01-02)
+
+- [x] A length you set stays the same when a meeting you confirm cuts the block in two, and each prompt counts once; a saved day that had it wrong corrects itself when opened
+- [x] Add time near midnight counts all of it, never overlaps other work, and says so when the day has no room
+
 ## After release
 
 The rest of ADR 0009 (see its Rollout). The MCP client and sign-in are already in from day 1.

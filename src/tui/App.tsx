@@ -903,7 +903,12 @@ export function App({
           onClose={() => setOverlay(null)}
           onAdd={(p, m, s, isNew) => {
             setOverlay(null);
-            void commit(placeTimeOps(day, p, m, s), `✓ Added ${hm(m)} to ${short(p)}`);
+            const ops = placeTimeOps(day, p, m, s);
+            if (!ops.length)
+              return showToast(
+                `There's no free stretch of ${hm(m)} on this day. Add less at a time.`,
+              );
+            void commit(ops, `✓ Added ${hm(m)} to ${short(p)}`);
             // A project typed in is kept, so it's offered on every day from now on.
             if (isNew)
               void actions.setup

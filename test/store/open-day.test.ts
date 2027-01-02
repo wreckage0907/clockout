@@ -171,4 +171,31 @@ describe("corrections and new activity", () => {
     expect(rebuilt.stored.edits).toEqual([]);
     expect(rebuilt.stored.day.blocks.map((b) => b.summary)).toEqual(["Early", "Morning"]);
   });
+
+  it("corrects a saved day whose set length had grown", async () => {
+    const s = await store();
+    feed = [prompt("10:00", "Morning"), prompt("10:10", "Morning"), prompt("10:20", "Morning")];
+    const first = await openDay(FIXTURE_DATE, fakeConfig, s, { sources });
+    const { commitEdits } = await import("../../src/corrections");
+    const { stored } = await commitEdits(
+      first.stored,
+      [
+        { op: "update", id: "b1", start: "09:00", end: "12:00", minutes: 120 },
+        { op: "add", start: "10:00", end: "10:30", project: "Acme", summary: "Call" },
+      ],
+      fakeConfig,
+      s,
+    );
+    const lengths = (d: typeof stored) =>
+      d.day.blocks.filter((b) => b.summary !== "Call").map((b) => b.minutes);
+    expect(lengths(stored)).toEqual([120, 0]);
+
+    // 0.1.1 saved the second piece without a length, so it counted its times on top.
+    const old = structuredClone(stored);
+    for (const b of old.day.blocks) if (b.minutes === 0) delete b.minutes;
+    await s.save(old);
+    const reopened = await openDay(FIXTURE_DATE, fakeConfig, s, { sources });
+    expect(lengths(reopened.stored)).toEqual([120, 0]);
+    expect(reopened.stored.edits).toHaveLength(1);
+  });
 });
